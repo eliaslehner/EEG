@@ -1,0 +1,41 @@
+% Chapter 1 - Introduction
+
+\section{Motivation}
+\label{sec:motivation}
+
+Brain-Computer Interfaces (BCIs) translate neural activity into control signals for external devices and have evolved from laboratory demonstrators into a mature research field, with applications in neurorehabilitation, assistive communication, and human-machine interaction~\cite{edelman_2025}. Studies show that actual movement is not required, and that imagined movement of the same body parts, for example the left and right hand, can elicit nearly identical neural signals~\cite{wolpaw_2002,pfurtscheller_1999}. This broadens the potential applications of BCIs to people with severe motor impairments.
+
+Non-invasive BCIs are particularly attractive, since they do not require any surgical procedure, can be set up quickly, and can therefore be used with a large number of participants~\cite{edelman_2025}. Among the non-invasive control paradigms, motor imagery (MI) is especially useful. It does not rely on any external stimulation, as the signal is generated entirely by the user's own brain activity. When a user imagines a specific movement, the sensorimotor rhythms over the motor cortex, particularly in the Mu (8--13~Hz) and Beta (13--30~Hz) frequency bands, show characteristic changes known as event-related desynchronisation and synchronisation (ERD/ERS), which differ depending on which side of the body the imagined movement involves \cite{pfurtscheller_1999,abiri_2019}. Despite considerable progress on the algorithmic side, motor imagery remains notoriously difficult to work with in practice.
+
+Electroencephalography (EEG) recordings are high-dimensional time series where the useful brain signal is small compared to the surrounding noise. They vary considerably across subjects and sessions, and the features that drive a classifier are usually hidden within rhythmic brain activity patterns that are not directly visible in the raw data. Modern decoders, which range from Riemannian geometry on covariance manifolds~\cite{barachant_2012} to deep convolutional networks~\cite{srimadumathi_2024}, have steadily refined what can be extracted from these recordings. The visual and interactive side of working with such signals, however, has received comparatively less attention, even though it shapes how results are explored, questioned, and ultimately understood in practice.
+
+\section{Problem Statement}
+\label{sec:problem-statement}
+
+Existing EEG analysis environments only partly address this broader demand. Established toolboxes such as EEGLAB~\cite{delorme_2004} and MNE-Python~\cite{gramfort_2013}, together with real-time BCI platforms like BCI2000~\cite{schalk_2004} and OpenViBE~\cite{renard_2010}, provide strong processing pipelines and a wide range of plotting options. Two practical limitations still come up across these tools. Their three-dimensional cortical views typically require full source reconstruction from subject-specific MRI scans, which are rarely available in MI experiments that only use a few EEG channels. A simpler approach, where EEG activity from one participant is projected onto a generic stripped brain model and then mapped through a shared atlas so that the same geometry can be reused for recordings from other participants, is not well supported. The visual interfaces themselves are also built for expert users and assume familiarity with signal-processing terminology, which makes them feel dated and hard to approach for students or interdisciplinary collaborators who are still developing an intuition for MI dynamics.
+
+In parallel, web technology has reached a point where interactive 3D visualisation of scientific data inside an ordinary browser is not only feasible but also competitive with native desktop solutions~\cite{min_2018,franke_2020}. Libraries such as D$^3$~\cite{bostock_2011} and WebGL frameworks make it possible to deliver linked, high-performance visualisations entirely from a static web page, with no installation required on the client side. So far, however, this shift has not been fully used for the specific case of motor imagery EEG, and no widely adopted browser-only environment currently combines time-domain inspection, sensor-level topographies, and an anatomically meaningful 3D projection of cortical activity within a single, coordinated interface.
+
+From this combination of partly covered analytical capabilities and increasingly mature web technologies, the central research question of this thesis can be formulated as follows: \emph{How can an interactive, web-based Visual Analytics dashboard support the spatial and temporal interpretation of motor imagery EEG data without relying on subject-specific anatomical imaging or heavy local software installations?}
+
+\section{Research Objective}
+\label{sec:research-objective}
+
+The objective of this thesis is to design, implement, and evaluate a \emph{web-based Visual Analytics dashboard} for EEG motor imagery data that addresses the limitations described above. In contrast to purely statistical or algorithmic contributions, the focus of this work is on the interaction between user and signal, and on how interactive, spatially grounded visualisations can support the interpretation of MI activity while complementing, rather than replacing, existing classification pipelines.
+
+To structure this objective, the thesis pursues three concrete research goals.
+
+\begin{itemize}
+    \item \textbf{3D Spatial Mapping.} Map active EEG electrodes onto a generic 3D model of the human cortex so that spatial activation patterns can be viewed directly in their anatomical context. The visualisation is designed to make ERD/ERS activity over the left and right motor cortex easy to spot at a glance, even without subject-specific anatomical scans~\cite{pfurtscheller_1999,abiri_2019}.
+
+    \item \textbf{Web-based Performance.} Show that high-frequency biosignals such as MI EEG can be processed and rendered at interactive frame rates inside a standard web browser, once the data has been prepared by the backend pipeline, by relying on modern WebGL-based rendering and JavaScript-side signal processing~\cite{min_2018,franke_2020}.
+
+    \item \textbf{Interactive Exploration.} Implement a timeline feature that lets users control recordings, scrub through recorded sessions, filter signals visually, and inspect chosen time windows, following the Visual Analytics mantra of overview, zoom, and demands on detail~\cite{keim_2008} for the specific case of motor imagery EEG.
+\end{itemize}
+
+The framework is developed and evaluated on the BCI Competition~IV dataset~2a recorded by Brunner~et~al.~\cite{brunner_bci_2008}, a four-class motor imagery dataset that provides a well-characterised basis for assessing both visualisation quality and analytical usefulness.
+
+\section{Thesis Structure}
+\label{sec:thesis-structure}
+
+The remainder of this thesis is organised as follows. Chapter~2 reviews related work on BCI and motor imagery, EEG analysis tools, web-based scientific visualisation, and Visual Analytics for biosignals, and positions this thesis against it. Chapter~3 describes the methodology, including the chosen dataset, the overall system architecture, and the design rationale of the visual encodings. Chapter~4 details the implementation of the web-based framework, covering the signal-processing pipeline, the 3D cortical rendering, and the interactive components. Chapter~5 presents and discusses the results of a qualitative evaluation against the goals defined in Section~\ref{sec:research-objective}. Chapter~6 concludes the thesis, summarises the main contributions, and outlines directions for future work, in particular towards Human-in-the-Loop scenarios in which interactive visualisations are integrated into the BCI training and debugging loop~\cite{edelman_2025}.

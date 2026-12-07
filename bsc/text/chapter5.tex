@@ -1,0 +1,271 @@
+% Chapter 5 - Results
+
+This chapter demonstrates the capabilities of the framework through a series of qualitative case studies on the BCI Competition~IV dataset~2a~\cite{brunner_bci_2008} and reports on its rendering performance, visual quality, and limitations. Section~\ref{sec:dataset-example} introduces the example session used throughout the chapter. Sections~\ref{sec:lateralization} through \ref{sec:run-exploration} then present five analysis scenarios that each exercise a different combination of the views and interactive controls described in Chapter~4: left-versus-right hand lateralisation, Mu-versus-Beta band comparison, contrast subtraction, ERD thresholding, and per-run exploration. Section~\ref{sec:rendering-performance} reports on rendering performance across a small set of consumer devices, Section~\ref{sec:mesh-benchmark} benchmarks the offline mesh-generation step against the Alpha-shape reconstruction used in earlier versions of the project, Section~\ref{sec:registration-benchmark} reports on the quality of the atlas-to-subject registration, and Section~\ref{sec:discussion} discusses the visualisation quality, strengths, and limitations of the framework against the design goals defined in Section~\ref{sec:design-goals}.
+
+\section{Example Session}
+\label{sec:dataset-example}
+
+All figures in this chapter are produced from the training session of subject~A03 (file \texttt{A03T.gdf}) of the BCI Competition~IV dataset~2a~\cite{brunner_bci_2008}, a standard benchmark in motor-imagery BCI research that has been used to evaluate, among others, Riemannian-geometry classifiers~\cite{barachant_2012}. A single subject is used consistently across all case studies so that the figures can be compared directly. Subject~A03 is the cleanest exemplar of the dataset under the processing pipeline used here, exhibiting deep contralateral hand desynchronisation and a correctly-signed central feet response over the sensorimotor strip, which makes it well suited as an illustrative example. The selection of A03 as the default session is justified in Section~\ref{subsec:dataset-iv2a}. Because every figure in this chapter is produced from this same subject, the subject identifier is omitted from the figure captions that follow. The subject contributes 288 trials in the training session (72 per class, 48 per run, 6 runs), of which a number are dropped by the artefact rejection step described in Section~\ref{sec:backend-impl} and the remainder enter the ERD/ERS computation. % TODO(A03): re-measure the number of dropped trials for A03T from the production pipeline
+To orient the reader before the analysis scenarios, Figure~\ref{fig:multiview} shows subject~A03's cortex in the optional three-viewport multi-view layout (Section~\ref{subsec:viewer-impl}), which renders the left hemisphere, a top-down view, and the right hemisphere simultaneously. This is the only figure in which the multi-view mode appears, as every other figure in this chapter uses the single free-orbit view. Presenting the cortex from these three fixed angles establishes the left-right geography that the lateralisation case study in Section~\ref{sec:lateralization} then draws on.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-5-multiview.png}
+    \caption{The multi-view layout: left hemisphere, top-down, and right hemisphere views of the cortex. Blue encodes ERD and red ERS.}
+    \label{fig:multiview}
+\end{figure}
+
+\section{Case Study: Left- vs. Right-Hand Lateralisation}
+\label{sec:lateralization}
+
+The archetypal discrimination task in motor imagery research is the separation of imagined left-hand from imagined right-hand movement, because the two actions are known to elicit strongly lateralised desynchronisation patterns: imagining the left hand produces ERD over the right primary motor cortex, while imagining the right hand produces ERD over the left primary motor cortex~\cite{pfurtscheller_1999,abiri_2019}. This contralateral organisation is the physiological substrate of most two-class BCIs~\cite{wolpaw_2002,lotte_2018}, and the framework was designed to make it immediately visible. This section traces a typical interaction sequence that a user would follow to verify the expected lateralisation on subject~A03.
+
+The starting point is the default dashboard state, with all four motor imagery classes selected and the Mu band (8--13\,Hz) active, so the cortical mesh carries the cross-class average ERD/ERS. The user begins by deselecting the \emph{feet} and \emph{tongue} classes, leaving only \emph{left hand} and \emph{right hand} active, and then scrubs the timeline into the early post-cue ERD interval. In the two-class state the 3D cortical view shows the average of the two hand classes, which can hide the lateralisation by design. Switching to the left-hand class alone produces the state shown in Figure~\ref{fig:lateralization-left}, captured at $t=0.75$\,s after the cue: the deepest blue desynchronisation appears over the right hemisphere, localised over right-pre-central and right-post-central cortex, while the left sensorimotor region is also clearly engaged.
+In this frame the contralateral right-hemisphere channel \texttt{C4} carries the strongest response at $-66.5\%$, and the motor strip (\texttt{C3}, \texttt{Cz}, \texttt{C4}) averages $-57.7\%$ ERD, with \texttt{C3} at $-58.3\%$ and \texttt{Cz} at $-48.2\%$. The sizeable ipsilateral \texttt{C3} desynchronisation makes the left-hand pattern markedly bilateral, with only a modest contralateral preponderance.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-left-hand.png}
+    \caption{Left-hand motor imagery in the Mu band at $t=0.75$\,s post-cue. Blue encodes ERD and red ERS.}
+    \label{fig:lateralization-left}
+\end{figure}
+
+Switching to the right-hand class inverts the pattern: the deep blue now appears over the left hemisphere, and the per-channel curve plot shows a clear negative deflection on \texttt{C3} instead of \texttt{C4} (Figure~\ref{fig:lateralization-right}), again captured at $t=0.75$\,s. Here the lateralisation is far sharper than for the left hand: the contralateral left-hemisphere channel \texttt{C3} reaches $-82.5\%$, whereas the ipsilateral \texttt{C4} is only $-42.3\%$ and \texttt{Cz} $-43.7\%$, for a motor-strip average of $-56.2\%$. Where the left-hand response was markedly bilateral, the right-hand response is strongly lateralised onto the contralateral sensorimotor cortex.
+In other words, a few clicks in the dashboard are enough to \emph{see} the contralateral control principle directly on the cortex. Users without prior signal-processing background, for whom the abstract mention of ``contralateral ERD in the Mu band'' in a textbook would be difficult to connect to the actual data, can now observe the phenomenon in its spatial context. In this sense the framework functions as a teaching tool as much as a research tool.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-right-hand.png}
+    \caption{Right-hand motor imagery in the Mu band at $t=0.75$\,s post-cue. Blue encodes ERD and red ERS.}
+    \label{fig:lateralization-right}
+\end{figure}
+
+Viewed through the two-dimensional channel-time heatmap (Figure~\ref{fig:channeltime-heatmap}), the same effect appears as a broad blue desynchronisation that develops across the central channels after the cue and persists for roughly one to two seconds. This effect is expected to be strongest over the electrodes contralateral to the imagined hand, specifically \texttt{C4}/\texttt{C2} for left-hand and \texttt{C3}/\texttt{C1} for right-hand imagery. Later in the window the heatmap also contains red ERS patches, consistent with the rebound component discussed below for the Beta band. The coordination between the three views means that the user never has to re-select a channel manually: selecting a time point on the cortical view, on the curves, or on the channel-time heatmap updates all three at once. In this view the 22 channels are stacked as rows in fronto-central to parieto-occipital order (\texttt{Fz}--\texttt{POz}). The x axis starts at $-0.5$\,s with a dashed line at cue onset ($t=0$), and blue encodes ERD and red ERS. A yellow border spanning all 22 channels marks the window from $t=0.5$ to $t=1.0$\,s, where the post-cue desynchronisation is strongest.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-channeltime.png}
+    \caption{Channel-by-time heatmap (\textit{TimelineHeatmap} view) for right-hand motor imagery, Mu band. Blue encodes ERD and red ERS.}
+    \label{fig:channeltime-heatmap}
+\end{figure}
+
+% New sideways figure
+% \begin{sidewaysfigure}
+%     \centering
+%     \includegraphics[width=\linewidth]{graphics/figure-5-channeltime.png}
+%     \caption{Channel-by-time heatmap (\textit{TimelineHeatmap} view) for right-hand motor imagery, Mu band. Blue encodes ERD and red ERS.}
+%     \label{fig:channeltime-heatmap}
+%\end{sidewaysfigure}
+
+\clearpage
+
+\section{Case Study: Mu- vs. Beta-Band Comparison}
+\label{sec:band-comparison}
+
+Motor imagery desynchronisation is commonly analysed in two sensorimotor frequency bands: the Mu band (8--13\,Hz), associated with the idle rhythm of the sensorimotor cortex, and the Beta band (13--30\,Hz), which can also desynchronise during movement or imagery and often shows a rebound after movement offset~\cite{pfurtscheller_1999}. The two bands therefore carry complementary information, and a dashboard that exposes both of them with a single click allows users to build a richer mental model of the underlying physiology.
+
+Switching from the Mu band to the Beta band on subject~A03 while keeping all other settings unchanged reveals two qualitative differences (Figure~\ref{fig:band-comparison}). Both panels are captured at $t=0.75$\,s post-cue, where the Mu-band desynchronisation covers the most cortex. First, in this subject and at this time point, the desynchronisation in the Beta band is markedly weaker than in the Mu band. Where the Mu band shows a broad, deep-blue ERD across the cortex, the Beta band shows a shallower and patchier desynchronisation. Because the framework applies automatic colour-scale normalisation, the palette is re-scaled to the maximum absolute value so that the full blue-to-red range stays in use regardless of the absolute magnitude. Consequently, this amplitude difference is read off the whole-head average ERD reported for each panel, $-55.0\%$ in the Mu band against $-34.1\%$ in the Beta band, rather than off the blue saturation alone. Second, at this same instant the two bands are at different points in their temporal course: while the Mu band is still in pure desynchronisation, with no region having yet rebounded into red, the right middle frontal gyrus has already begun to swing positive in the Beta band, reaching $+21\%$ ERS and appearing red rather than blue. That the Beta band synchronises while the Mu band is still desynchronising reflects the partly independent dynamics of the two rhythms~\cite{pfurtscheller_1999}, although here this positive swing appears over a frontal rather than a sensorimotor region. Both effects are easily missed in purely numerical summaries but become immediately legible when the two bands are visualised on the same cortical model.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.95\textwidth]{graphics/figure-5-band-comparison.png}
+    \caption{Mu band (left) versus Beta band (right) for right-hand imagery, both at $t=0.75$\,s post-cue. Blue encodes ERD and red ERS.}
+    \label{fig:band-comparison}
+\end{figure}
+
+\section{Case Study: Contrast Mode}
+\label{sec:contrast}
+
+While the class-at-a-time exploration in Section~\ref{sec:lateralization} is effective for inspecting one class in isolation, it makes the \emph{relative} lateralisation between left- and right-hand imagery harder to quantify visually: the user has to remember the intensity and location of the left-hand ERD while looking at the right-hand ERD. The contrast mode described in Section~\ref{subsec:derived-encodings} solves this problem by comparing the two classes region by region for one chosen phenomenon, either ERD or ERS, selected with a phenomenon toggle. For each cortical region the framework determines which of the two classes shows the stronger response and paints the region in that winning class's own colour, with the tint scaled by how much the two classes differ. Regions where the two classes are similarly active stay neutral grey. A class-swatch legend maps each colour back to its class so the dominance pattern can be read directly from the cortex.
+
+With left hand and right hand selected, contrast mode enabled, and the phenomenon toggle set to ERD, the result on subject~A03 (Figure~\ref{fig:contrast-lr}) makes the lateralisation explicit. Because each hand desynchronises its contralateral hemisphere, the left-hand class wins over the right hemisphere and paints it in the left-hand class colour, whereas the right-hand class wins over the left hemisphere and paints it in the right-hand class colour. The two motor cortices therefore light up in the two distinct class colours, each on the hemisphere opposite the imagined hand. Regions where the two conditions are similarly active stay neutral grey, because the difference between the conditions there is close to zero.
+
+It is essential to be explicit about what the colours mean here, because it is \emph{not} what they mean in the single-class view. Outside contrast mode the diverging blue--grey--red scale encodes ERD/ERS directly: blue is desynchronisation, red is synchronisation. In contrast mode the colours are instead the two class colours, and the colour of a region identifies the class that shows the stronger response of the selected phenomenon there. The tint of a region encodes how much the two classes differ at that location, with a stronger tint marking a larger inter-class difference and grey marking near-equal classes. The colour therefore answers \enquote{which class does this region prefer?}, not \enquote{is this region synchronising or desynchronising?}. The phenomenon toggle selects whether that comparison is made on the ERD or on the ERS magnitude.
+
+This distinction also explains why the time point shown in Figure~\ref{fig:contrast-lr} is interpreted through the cortical view rather than through a channel-averaged temporal summary. The cortical map compares the two classes independently for each cortical region at the selected time point. The accompanying timeline contrast curve plots the absolute inter-class difference, which is order-independent because the cortex colours by the stronger class either way. A channel-averaged contrast can therefore remain small even when the cortical view is highly informative, because the two class-specific responses may be similar in magnitude but located in opposite hemispheres. On subject~A03 at $t=0.75$\,s, for example, the motor-strip (\texttt{C3}, \texttt{Cz}, and \texttt{C4}) average ERD is $-57.6\%$ for the left hand and $-56.2\%$ for the right hand, so the inter-class contrast over the motor strip is only about $1.5\%$, even though the contrast map separates the two classes cleanly onto opposite hemispheres.
+Spatially, however, each hand class desynchronises its contralateral hemisphere. The two responses therefore partially cancel in the channel average while remaining clearly separated in the regional contrast map. After auto-normalisation to the largest absolute regional difference over the epoch, these lateralised differences appear as the two saturated class colours on opposite hemispheres in Figure~\ref{fig:contrast-lr}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-5-contrast.png}
+    \caption{Contrast mode for left- versus right-hand imagery in the Mu band: each hemisphere is painted in the winning class's own colour for the ERD phenomenon. Pink is the left-hand class and yellow the right-hand class.}
+    \label{fig:contrast-lr}
+\end{figure}
+
+The contrast view is particularly useful as a debugging tool for classifier design: a two-class BCI that discriminates left from right hand imagery operates on exactly the signal visible in Figure~\ref{fig:contrast-lr}. Any region that the classifier relies on should appear coloured in this view, and any symmetric region (grey) cannot carry discriminative information. In this sense contrast mode is a simple but effective proxy for feature-importance visualisation on the cortex, without requiring the classifier itself to be integrated into the framework.
+
+\section{Case Study: ERD Thresholding}
+\label{sec:thresholding}
+
+The four scenarios so far display every mapped region regardless of how strongly it is modulated, which can leave weak, scattered activity competing visually with the dominant sensorimotor response. The ERD threshold described in Section~\ref{subsec:derived-encodings} addresses this by hiding any region whose absolute ERD/ERS value falls below a user-chosen percentage of the current maximum, rendering those regions as neutral grey. On subject~A03 this turns a busy map into a focused one.
+Figure~\ref{fig:thresholding} shows the right-hand Mu-band map (channel average over the motor strip \texttt{C3}, \texttt{Cz}, and \texttt{C4}) at $t=0.75$\,s, the instant at which the averaged ERD reaches its deepest value, with the threshold disabled on the left and raised to $44\%$ on the right. With no threshold, a broad blue desynchronisation spans the central sensorimotor regions of both hemispheres, and the strong core response is hard to separate from the surrounding weaker activity. Raising the slider to $44\%$ suppresses every region below that fraction of the maximum, so the weaker ipsilateral right hemisphere and the surrounding central regions collapse to neutral grey, leaving only the core ERD over the contralateral left sensorimotor region, under electrode \texttt{C3}, coloured. This makes the spatial focus of the response unambiguous without altering any of the underlying data. In a teaching setting this offers an immediate, interactive answer to the question of which cortical regions actually carry the dominant signal.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-5-threshold.png}
+    \caption{Effect of the ERD threshold (right-hand imagery, Mu band): threshold $0\%$ (left) versus $44\%$ (right). Blue encodes ERD and red ERS.}
+    \label{fig:thresholding}
+\end{figure}
+
+\section{Case Study: Per-Run Exploration}
+\label{sec:run-exploration}
+
+The BCI Competition~IV dataset~2a contains six runs per session, and BCI performance is well known to vary across users and sessions, with attention, fatigue, and calibration effects among the factors that can influence EEG decoding~\cite{lotte_2018,edelman_2025}. Averaging all six runs can blur within-session variability. Isolating individual runs, on the other hand, often reveals runs where the ERD pattern is clean and runs where it is noisy. The framework exposes this granularity through the run selector described in Section~\ref{subsec:panel-impl}.
+
+Figure~\ref{fig:run-exploration} compares the cross-class average ERD across the six runs $R_1$ through $R_6$ of subject~A03's training session, with all four motor imagery classes selected in the Mu band, all captured at $t=0.75$\,s post-cue with the channel average taken over all channels and no threshold applied. They are arranged as a $2\times 3$ grid (top row $R_1$--$R_3$, bottom row $R_4$--$R_6$).
+The runs differ markedly in the strength and cleanliness of their desynchronisation. Runs $R_1$, $R_2$, and $R_4$ are the only ones with a strong, deep-blue ERD covering nearly the whole cortex, decreasing in strength in the order $R_1 > R_2 > R_4$. Runs $R_3$ and $R_6$ match them across most of the cortex but fall away to a much weaker ERD over the left and right superior frontal gyrus, which is what keeps them from covering the full cortex. Run $R_5$ is the only run that synchronises at this instant: its left and right superior frontal gyrus turn red because the tongue class reaches $+10\%$ ERS there while the other three classes still desynchronise, and this positive swing shows as a broad red patch over the frontal and central cortex. This kind of run-to-run variability, some runs clean, others noisy, is exactly the structure that is averaged away when all six runs are pooled, and which the run selector is designed to expose. Because the frontend re-computes the class averages from the per-trial arrays on every change of \texttt{selectedRuns} (see Section~\ref{subsec:state-management}), toggling runs on and off is instantaneous and does not require re-fetching any data. In practice this makes the run comparison a fluid, exploratory activity rather than a scripted one.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-5-runs.png}
+    \caption{Per-run Mu-band ERD/ERS for the cross-class average (runs $R_1$--$R_6$). Blue encodes ERD and red ERS.}
+    \label{fig:run-exploration}
+\end{figure}
+
+\section{Rendering Performance}
+\label{sec:rendering-performance}
+
+To assess whether the design goal~(G3) of interactive frame rates on commodity hardware is met, the framework was tested on two devices. All measurements were taken on the training session of subject~A03 with the full 477\,984-face cortical mesh loaded and the heatmap mode active. Frame rates are median values over a 10\,s idle camera rotation with SSAO enabled, read from the browser's built-in frame counter, and the initial load time is measured from the first mesh request to a fully interactive dashboard on a local server.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Informal rendering performance on consumer devices.}
+    \label{tab:performance}
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Device} & \textbf{Browser} & \textbf{Frame rate (fps)} & \textbf{Initial load (s)} \\
+        \midrule
+        MacBook Pro (M1, 2020)     & Chrome 148 & $\sim 60$ & $\sim 2.3$ \\
+        Desktop (RTX~5080)         & Chrome 148 & $\sim 60$ & $\sim 1.8$ \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Both devices achieved stable interactive frame rates (Table~\ref{tab:performance}). In the tested single-view configuration, the scene renders at the display-refresh cap of approximately 60\,fps on both systems, including on the integrated-GPU laptop, even with SSAO and the full heatmap overlay enabled. Initial load times are dominated by the time to fetch the 18\,MB PLY mesh and the 8.5\,MB \texttt{eeg\_data.json} file, with the 2\,MB metadata JSON contributing a smaller share. All three are static files well within the capabilities of a local HTTP server.
+
+Scrubbing the timeline, the most latency-sensitive interaction in the framework, remains perceptually instantaneous on both devices, even in heatmap mode. This is expected: each time-index change triggers a single O(\#vertices) colour-buffer recomputation in JavaScript (a few milliseconds for 240\,000 vertices), followed by a GPU upload and one frame of rendering. In additional informal checks, the multi-view split layout reduced the frame rate to around 20--25\,fps on the integrated-GPU laptop, because each viewport is rendered independently. This makes multi-view mode the most demanding interaction setting, although it remained usable for qualitative inspection. SSAO is intentionally disabled in the multi-view layout so that this degradation is not multiplied by the post-processing cost.
+
+The backend pipeline is a one-time offline cost and is not subject to the same interactivity constraints. On the MacBook Pro used for development, a full run of \texttt{python -m backend.main} on subject~A03's training session takes on the order of two to three minutes, dominated by the MNE preprocessing and trial-level ERD/ERS computation. When enabled, mesh decimation contributes a smaller one-time cost, whereas the Marching Cubes extraction itself is negligible in comparison with the full backend run. Subsequent interactive analysis on the same session is entirely free of this cost because all results are persisted as static files.
+
+\section{Mesh Generation Benchmark}
+\label{sec:mesh-benchmark}
+
+The cortical mesh that underlies every view in this chapter is produced offline by the Marching Cubes~\cite{lorensen_cline_1987} isosurface extraction described in Section~\ref{subsec:backend}. Earlier iterations of the project instead reconstructed the cortex as an Alpha shape~\cite{edelsbrunner_alpha_1994} over a jittered point cloud sampled from the thresholded T1w volume, and Section~\ref{subsec:backend} argued qualitatively that Marching Cubes is both simpler and more accurate for this task. To put that design decision on a quantitative footing, the two mesh-generation paths were benchmarked head-to-head on the same NFBS template volume~\cite{puccio_nfbs_2016} (subject~A00063008) that is used to build the cortex throughout the framework, averaging five repeated runs per algorithm. The Alpha-shape path is a faithful port of the original implementation. The Marching Cubes path is the one shipped in the current backend. Both meshes are passed through the same quadric-decimation~\cite{garland_heckbert_1997} and region-labelling steps, so that only the mesh-extraction stage differs between them.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Benchmark on the NFBS template volume (subject~A00063008), mean over five runs.}
+    \label{tab:mesh-benchmark}
+    \input{graphics/table-bench-mesh}
+\end{table}
+
+The headline result is a difference of more than two orders of magnitude in extraction time (Table~\ref{tab:mesh-benchmark}, Figure~\ref{fig:bench-mesh}): Marching Cubes extracts the isosurface in $0.21$\,s, against $40.6$\,s for the Alpha-shape reconstruction, a roughly $190\times$ speed-up. The advantage is not merely one of speed. Marching Cubes also yields a far denser surface, $240{,}040$ raw vertices and $477{,}984$ raw faces, against only $11{,}968$ vertices and $23{,}933$ faces for the Alpha-shape mesh, a roughly twenty-fold finer surface that resolves the gyral and sulcal detail visible in the cortical figures throughout this chapter. Because the Alpha-shape mesh already sits below the $300{,}000$-face decimation target it is left unchanged, whereas the Marching Cubes mesh is decimated from $477{,}984$ down to the $300{,}000$-face budget. The deployed pipeline, by contrast, disables this decimation step and serves the full-resolution Marching Cubes surface, trading a larger file for finer cortical detail. The two paths are nonetheless equivalent in the two implementation-level quality checks used for downstream rendering: neither mesh contains any non-manifold edges, and after the nearest-neighbour gap-fill step every vertex carries a Destrieux region label ($0.00\%$ unlabelled in both cases). Within this benchmark, they therefore differ primarily in cost and resolution, and both axes favour Marching Cubes.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-bench-mesh.pdf}
+    \caption{Mean mesh-extraction time for the two paths over five runs (error bars: one standard deviation).}
+    \label{fig:bench-mesh}
+\end{figure}
+
+A stage-by-stage breakdown (Figure~\ref{fig:bench-pipeline}) shows where the cost is incurred. For the Alpha-shape path almost the entire wall-clock time is spent in the mesh-extraction stage itself, with point-cloud sampling, normal estimation, and region assignment together accounting for under a second. For Marching Cubes the picture inverts: the isosurface extraction is negligible relative to the subsequent quadric decimation of the much larger raw mesh down to the $300{,}000$-face budget, a cost the Alpha-shape path avoids only because its mesh is already small enough to skip decimation entirely. Even with this decimation included, the complete Marching Cubes pipeline finishes in a few seconds, comfortably within the one-time offline budget discussed in Section~\ref{sec:rendering-performance}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-bench-pipeline.pdf}
+    \caption{Per-stage timing of the two mesh-generation pipelines, averaged over five runs.}
+    \label{fig:bench-pipeline}
+\end{figure}
+
+This benchmark confirms the design decision taken in Section~\ref{subsec:backend}: Marching Cubes is the better choice on every axis measured here. It is far faster, produces a substantially finer surface, and, because it emits vertices directly in voxel coordinates, allows region labels to be assigned by direct atlas lookup rather than through the inverse transform that the jittered Alpha-shape point cloud would require, all without sacrificing manifoldness or label completeness.
+
+\section{Registration Quality}
+\label{sec:registration-benchmark}
+
+The Destrieux atlas is defined in the standard MNI152 space, whereas the cortical mesh is built from a single individual brain. The atlas labels must therefore be brought onto that individual anatomy before they can be assigned to mesh vertices. Section~\ref{subsec:backend} described how this is done by registering the atlas onto the template brain. To put the choice of registration transform on a quantitative footing, the registration quality is measured on the same NFBS template volume (subject~A00063008) that is used to build the cortex throughout the framework. The discriminating metric is the share of atlas labels that fall outside the brain mask after registration, with a lower fraction indicating better-aligned labels. Two further metrics are reported alongside it: the cortex coverage, that is the share of brain voxels that receive a cortical label, and the one-time registration time. Three transforms are compared: no registration at all, an affine alignment, and SyN~\cite{avants_syn_2008}, a diffeomorphic registration algorithm.
+
+% Table is now contained inside figure
+%\begin{table}[htbp]
+%    \centering
+%    \caption{Atlas-to-subject registration quality on the NFBS template volume (subject~A00063008).}
+%    \label{tab:registration-benchmark}
+%    \begin{tabular}{lrrr}
+%        \toprule
+%        Transform & Outside-mask (\%) & Cortex coverage (\%) & Registration time (s) \\
+%        \midrule
+%        Unregistered & 50.8 & 28.3 & 0.3 \\
+%        Affine       & 1.6  & 40.7 & 8.5 \\
+%        SyN          & 0.3  & 38.3 & 21.9 \\
+%        \bottomrule
+%    \end{tabular}
+%\end{table}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-registration-benchmark.png}
+    \caption{Atlas-to-subject registration quality for the three transforms on the NFBS template volume.}
+    \label{fig:registration-benchmark}
+\end{figure}
+
+The outside-mask fraction drops sharply once any registration is applied, from $50.8\%$ without registration to $1.6\%$ for the affine alignment and $0.3\%$ for SyN (Figure~\ref{fig:registration-benchmark}). SyN gives the lowest outside-mask fraction of the three transforms, at the cost of a modest one-time registration time of about $21.9$\,s and a cortex coverage a few points below the affine transform. Because this cost is paid only once in the offline pipeline and the resulting label placement is the most accurate, SyN is the default transform in the framework.
+
+The same progression is visible directly on the cortex (Figure~\ref{fig:cortex-comparison}). The four meshes share one orientation and are each shown from above and below. On the left, the pre-gap mesh exposes the raw atlas as dark-grey holes over much of the surface. The unregistered mesh fills those holes but places many labels on the wrong gyri, whereas the registered production mesh that the frontend loads warps the labels into place with full coverage. The MNI152 reference on the right is the ground truth that the registration approximates. The gap-fill and registration steps that separate these panels are described in Section~\ref{subsec:electrode-impl}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-5-cortex-comparison.png}
+    \caption{Atlas labels on the cortex from above and below: pre-gap, unregistered, registered, and MNI152 reference. Each colour denotes a region of the Destrieux atlas.}
+    \label{fig:cortex-comparison}
+\end{figure}
+
+\section{Discussion}
+\label{sec:discussion}
+
+\paragraph{Visualisation quality.} The five case studies in Sections~\ref{sec:lateralization}--\ref{sec:run-exploration} show that the framework renders the canonical motor imagery phenomena faithfully: the contralateral ERD of hand imagery is clearly visible over the sensorimotor strip, Mu and Beta bands can be compared side by side, and the class-pair lateralisation emerges as the two distinct class colours on opposite hemispheres when contrast mode is enabled. The Destrieux-level region granularity is detailed enough to separate the pre- and post-central gyri without being so fine that the per-region colouring becomes visually noisy. The choice of a diverging blue-grey-red palette, together with SSAO shading, keeps the spatial structure of the cortex legible even when large portions of it are actively coloured.
+
+\paragraph{Comparison with existing tools.} The framework deliberately does not replace full-featured EEG analysis toolboxes such as EEGLAB~\cite{delorme_2004}, MNE-Python~\cite{gramfort_2013}, or BCI2000~\cite{schalk_2004}. Its value lies elsewhere: where those tools expose sensor-level topographies primarily in a flat two-dimensional plot~\cite{gramfort_2013}, the framework projects them directly onto a three-dimensional cortex, and where those tools require a local installation and a command line, this one runs in any browser without any setup. A comparison table (Table~\ref{tab:comparison}) summarises the trade-offs. The scope and audience rows characterise typical uses rather than absolute capabilities.
+
+\begin{table}[htbp]
+    \centering
+    \caption{Comparison of the framework with established EEG analysis tools.}
+    \label{tab:comparison}
+    \begin{tabular}{lcccc}
+        \toprule
+        & \textbf{EEGLAB} & \textbf{MNE-Python} & \textbf{BCI2000} & \textbf{This work} \\
+        \midrule
+        Runtime                & MATLAB     & Python          & C++/GUI    & Browser \\
+        Installation required  & Yes        & Yes             & Yes        & No\textsuperscript{\dag} \\
+        3D cortex view         & Optional\textsuperscript{*} & Optional\textsuperscript{*} & No & Yes \\
+        Per-subject MRI & Needed\textsuperscript{*} & Needed\textsuperscript{*} & --         & No \\
+        Coordinated views      & Partial    & Partial         & Yes        & Yes \\
+        Audience               & Experts    & Experts         & BCI researchers & Broad \\
+        \bottomrule
+    \end{tabular}
+
+    \vspace{0.5em}
+    \textsuperscript{*}\small{Both toolboxes support 3D cortex rendering through optional source-reconstruction pipelines. Individual MRI is preferred for subject-specific accuracy, while template anatomy can be used when no individual scan is available.}\par
+    \textsuperscript{\dag}\small{No client-side installation is required, but the application's static files must still be served from a web host rather than opened directly from disk.}\par
+\end{table}
+
+% Changes made to Table:
+% Runtime                & MATLAB     & Python          & C++/GUI    & Web browser \\
+% To:
+% Runtime                & MATLAB     & Python          & C++/GUI    & Browser \\
+%
+% AND
+% Per-subject MRI needed & Often\textsuperscript{*} & Often\textsuperscript{*} & --         & No \\
+% TO:
+% Per-subject MRI & Needed\textsuperscript{*} & Needed\textsuperscript{*} & --         & No \\
+
+
+\paragraph{Limitations.} Several limitations should be acknowledged and are discussed here in the spirit of honest design validation recommended by Munzner~\cite{munzner_2014}.
+
+\begin{itemize}
+    \item[] \textbf{Generic cortex.} The framework uses a single template brain for all subjects. While this is precisely what makes the zero-installation pipeline possible, it means that the displayed cortical position of each electrode is only approximately correct for any individual subject. A user interested in quantitatively accurate source localisation should use a source reconstruction pipeline such as MNE-Python's inverse solvers~\cite{gramfort_2013}. The value proposition of this framework is qualitative interpretation rather than quantitative localisation.
+    \item[] \textbf{Region-based heatmap.} The current heatmap assigns every vertex in a Destrieux region the same ERD/ERS value, which produces visible discontinuities at region boundaries. A spatially smoother mapping --- for example spherical spline interpolation of sensor values~\cite{perrin_1989}, or Gaussian kernel weighting by distance to each electrode --- would produce a more visually continuous heatmap without increasing the backend cost substantially.
+    \item[] \textbf{Offline pipeline only.} All EEG processing happens offline, at the time the backend pipeline runs. The framework therefore does not support streaming visualisation of a live BCI session. Integrating it into a real-time experimental loop would require replacing the static JSON export with a WebSocket connection and streaming per-trial updates to the frontend.
+    \item[] \textbf{No formal user study.} The qualitative case studies in this chapter demonstrate that the expected MI phenomena \emph{can} be seen with the framework, but they do not quantify how effectively novice users build understanding of the phenomena through the framework, nor do they measure any discrimination task performance. A formal user study with both experts and students would be required to substantiate claims about learning outcomes or analytical productivity. Such a study could follow a between-groups design in which novice participants are split into two matched groups, one exploring the motor imagery data with the framework and a control group working from conventional two-dimensional topographic plots and per-channel curves. Both groups would perform the same identification tasks, such as deciding which hand was imagined from the displayed desynchronisation, scored on accuracy, completion time, and a short pre- and post-test of conceptual understanding alongside a standard usability questionnaire. Comparing the two groups would then reveal whether the 3D spatial presentation measurably improves comprehension or task performance over the conventional views, and such a study is outside the scope of this bachelor thesis.
+    \item[] \textbf{Electrode-placement uncertainty.} The Destrieux atlas is registered onto the template brain with SyN before its labels are assigned, so the labels land on the individual cortex rather than being a gross mismatch between two unrelated anatomies. The residual sources of error are therefore not mis-registration but the inherent uncertainty of placing scalp electrodes onto a cortex. The electrode positions come from the \texttt{standard\_1020} montage and are projected radially inward onto the nearest cortical region, so an electrode can still land in a region that is a reasonable but not exact match for its true cortical target. A separate ambiguity affects the midline electrodes, which sit over the longitudinal fissure and so have no well-defined hemisphere in a lateralised atlas. The optional Mirror control mitigates this by applying each midline value to both hemispheres rather than to one arbitrary side, but it does so by assumption rather than by recovering the true hemisphere. Any genuine left-right asymmetry at these sites is therefore not observable, and the symmetric appearance of the midline in the overlay should be read as a deliberate convention rather than as evidence of bilateral activity. In practice these are minor sources of error relative to the uncertainty already present in sensor-level EEG analysis, but they should be kept in mind when interpreting the finer details of any individual map.
+\end{itemize}
+
+\paragraph{Scope achievements.} Despite these limitations, the case studies in this chapter successfully demonstrate that each of the three research goals stated in Section~\ref{sec:research-objective} has been met. The \emph{3D spatial mapping} goal is met by the cortical heatmap and its contrast-mode extension. The \emph{web-based performance} goal is met by the frame rates reported in Section~\ref{sec:rendering-performance}, which remain in the interactive range on commodity hardware. The \emph{interactive exploration} goal is met by the coordination between the 3D view, the curves, and the channel-time heatmap, together with the scrub, zoom, run-selection, contrast, and threshold controls that allow users to move fluidly between overview and detail.

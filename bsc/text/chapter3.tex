@@ -1,0 +1,209 @@
+% Chapter 3 - Methodology
+This chapter describes the methodology behind the web-based Visual Analytics framework developed in this thesis. Section~\ref{sec:design-goals} distils the research objectives of Chapter~1 into concrete design goals that guide every subsequent decision. Section~\ref{sec:dataset} characterises the BCI Competition~IV dataset~2a and the anatomical data sources used to build the cortical model. Section~\ref{sec:visual-encodings} motivates the visual encodings chosen for the three coordinated views. Section~\ref{sec:system-architecture} presents the overall system architecture and explains the split between an offline Python backend and a browser-only frontend. Finally, Section~\ref{sec:interaction-design} describes the interactive mechanisms that instantiate Shneiderman's visual information seeking mantra of overview first, zoom and filter, details on demand~\cite{shneiderman_1996}, embedded in the broader Visual Analytics process described by Keim~et~al.~\cite{keim_2008}.
+
+\section{Design Goals}
+\label{sec:design-goals}
+
+The research objectives laid out in Section~\ref{sec:research-objective} are refined into four operational design goals. These goals serve throughout the remainder of the thesis as a lightweight framework for justifying visual, architectural, and implementation choices, in the spirit of the nested model for visualisation design proposed by Munzner~\cite{munzner_nested_2009}. The nested model separates the domain-level problem characterisation, the abstraction into operations and data types, the design of visual encodings and interaction techniques, and the algorithms that realise them, with each level providing the input for the one below.
+
+\paragraph{(G1) Anatomically grounded spatial mapping.} The first goal is to visualise sensor-level EEG activity directly on an anatomically plausible three-dimensional model of the cortex. The aim is to make the lateralised ERD/ERS patterns associated with MI over the sensorimotor strip~\cite{pfurtscheller_1999,abiri_2019} perceptually salient without requiring subject-specific MRI scans. As the BCI Competition~IV dataset~2a description by Brunner~et~al.~\cite{brunner_bci_2008} contains no accompanying anatomical scans, the mapping must rely on a representative subject scan from a publicly available structural MRI dataset~\cite{nki_rockland_2012,puccio_nfbs_2016}, a standardised cortical atlas~\cite{destrieux_2010}, and a standard EEG montage~\cite{jurcak_2007}. This template-based approach aligns with the broader trend in non-invasive BCI practice towards more accessible, lower-overhead setups, including dry electrodes, wireless hardware, and reduced subject-specific calibration, as reviewed by Müller-Putz~et~al.~\cite{muller_putz_2015} and Edelman~et~al.~\cite{edelman_2025}.
+
+\paragraph{(G2) Zero-installation browser delivery.} The second goal is that the entire user-facing application should run inside an ordinary web browser, without any plug-ins, compiled binaries, or local runtime dependencies beyond what the browser itself provides. This goal is motivated by the observations of Franke and Haehn~\cite{franke_2020} and Min~et~al.~\cite{min_2018} that modern web technology, in particular WebGL-based 3D rendering, has matured to the point where browser-based scientific visualisation is a viable alternative to traditional standalone systems, and by the practical difficulty of distributing MATLAB- or Python-based toolboxes in teaching and demonstration contexts. Browser delivery also lowers the entry barrier for the broader audiences beyond specialised research labs that contemporary non-invasive BCIs are increasingly deployed for, ranging from clinical end-users and their caregivers~\cite{muller_putz_2015} to industrial application contexts such as AR-based inspection in Industry~4.0~\cite{angrisani_2020}.
+
+\paragraph{(G3) Interactive frame rates on commodity hardware.} The third goal is that all interactive operations, including rotating the cortical model, scrubbing through the epoch, toggling classes or runs, and switching frequency bands, must feel immediate on a typical consumer laptop. Because the browser runs a single-threaded JavaScript event loop, achieving this goal requires careful pre-computation on the server side, aggressive use of GPU-backed rendering via WebGL, and data structures that support constant-time lookups for every frame.
+
+\paragraph{(G4) Coordinated multiple views for Visual Analytics.} The fourth goal is to link multiple visual representations of the same underlying data so that users can move fluently between overview, zoom and filter, and details on demand, following Shneiderman's visual information seeking mantra~\cite{shneiderman_1996} as situated within the broader Visual Analytics process of Keim~et~al.~\cite{keim_2008}. Following the coordinated-multiple-views paradigm described by Roberts~\cite{roberts_2007}, a change in one view, for example selecting a time point on the epoch scrubber, must immediately propagate to every other view.
+
+Each of the three research goals introduced in Section~\ref{sec:research-objective} maps onto one or more of these design goals. The \emph{3D Spatial Mapping} goal is operationalised by (G1), which fixes the anatomical reference and the atlas-based projection used for every subsequent encoding. The \emph{Web-based Performance} goal is split into (G2) and (G3), separating the question of \emph{where} the application runs (a browser with no installation) from the question of \emph{how fast} it must respond (interactive frame rates on consumer hardware). The \emph{Interactive Exploration} goal is realised through (G4), the coordinated-multiple-views requirement that gives the timeline and the 3D view a shared selection model and links them to the Visual Analytics mantra.
+
+These four goals are not independent. The decision to rely on a representative brain template~(G1) directly enables the lightweight, pre-computed data pipeline required by~(G2) and~(G3), because it removes the need for any per-subject anatomical reconstruction, and (G4) in turn depends on (G3) to keep linked views responsive under interaction. The remainder of this chapter repeatedly returns to these goals to justify specific choices.
+
+\section{Dataset and Anatomical Data Sources}
+\label{sec:dataset}
+
+\subsection{BCI Competition IV Dataset 2008}
+\label{subsec:dataset-iv2a}
+
+The framework is developed on the BCI Competition~IV dataset~2a recorded by Brunner~et~al.~\cite{brunner_bci_2008} at the Graz University of Technology. The dataset has become the de facto reference corpus for four-class motor imagery decoding and is used extensively throughout the literature on Mu- and Beta-band EEG classification~\cite{lotte_2018,srimadumathi_2024}. Using this standardised dataset ensures that the visualisations developed here can be compared against published results and that any insight obtained from the framework is transferable to the broader BCI community.
+
+The dataset contains cue-based motor imagery recordings from nine healthy subjects (labelled A01--A09). Each subject completed two sessions on separate days: a training session (\texttt{T}) and an evaluation session (\texttt{E}). Every session is divided into six runs of 48 trials each, with twelve trials per class per run, resulting in 288 trials per session. The four classes are the imagined movement of the left hand (class~1), the right hand (class~2), both feet (class~3), and the tongue (class~4). Signals were recorded with 22 Ag/AgCl EEG electrodes arranged around the sensorimotor cortex according to the extended 10-20 system~\cite{jurcak_2007}, together with three additional electro-oculography (EOG) channels that are used later for artefact removal. All signals were sampled at 250\,Hz and stored in the General Data Format for biosignals (GDF). A left-mastoid monopolar reference was used during acquisition: every EEG channel was recorded as the voltage difference between its scalp electrode and a single reference electrode placed on the mastoid bone behind the left ear. Because this reference site is not equidistant from all recording positions, it introduces a systematic spatial bias in which left-hemisphere channels share more common-mode signal with the reference than right-hemisphere channels do, and the measured amplitudes therefore do not reflect the true lateralisation of cortical activity. Removing this bias is the main motivation for the reference-free surface-Laplacian re-referencing step discussed later in Section~\ref{sec:backend-impl}.
+
+The cue-based trial structure is illustrated in Figure~\ref{fig:trial-timing}. Each trial begins with a two-second fixation cross. A visual arrow cue appears at $t=2$\,s, indicating the target class, and the subject then performs kinesthetic motor imagery of the cued movement for approximately four seconds, until $t\approx 6$\,s. A short inter-trial break follows before the next fixation begins. Event markers in the GDF file encode cue onsets (codes 769--772 for the four classes) as well as expert-scored artefact rejections (code 1023). Throughout this thesis, the interval of interest for ERD/ERS computation spans the window $[-0.5, 4.0]$\,s relative to cue onset, with the interval $[-0.5, 0.0]$\,s serving as the baseline against which event-related power changes are computed.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[x=1.3cm, y=1cm, font=\small]
+        % Phase boxes
+        \fill[blue!12]   (0,0) rectangle (2,1);
+        \fill[orange!22] (2,0) rectangle (6,1);
+        \fill[gray!18]   (6,0) rectangle (8,1);
+        % Baseline window highlight (1.5 - 2.0 s)
+        \fill[red!35, opacity=0.55] (1.5,0) rectangle (2,1);
+        % Outline and dividers
+        \draw[thick] (0,0) rectangle (8,1);
+        \draw[thick] (2,0) -- (2,1);
+        \draw[thick] (6,0) -- (6,1);
+        % Phase labels
+        \node at (1,0.5)   {Fixation};
+        \node at (4,0.5)   {Motor imagery};
+        \node at (7,0.5)   {Break};
+        % Cue arrow at t = 2 s
+        \draw[-{Stealth[length=2.5mm]}, thick, red!70!black]
+            (2,1.9) -- (2,1.05);
+        \node[align=center, font=\small, red!70!black]
+            at (2,2.2) {Cue onset};
+        % Baseline annotation
+        \node[font=\footnotesize, align=center] at (1.75,-0.55)
+            {Baseline\\$[-0.5,\,0.0]$\,seconds relative to cue};
+        \draw[->, gray!60!black] (1.75,-0.2) -- (1.75,0.05);
+        % ERD/ERS analysis window bracket (1.5 - 6 s)
+        \draw[decorate, decoration={brace, amplitude=4pt, mirror},
+              thick, gray!50!black]
+            (1.5,-1.1) -- (6,-1.1)
+            node[midway, below=5pt, font=\footnotesize]
+            {ERD/ERS window: $[-0.5,\,4.0]$\,seconds relative to cue};
+        % Time axis
+        \draw[->] (-0.15,-1.9) -- (8.3,-1.9) node[right, font=\footnotesize] {$t$\,[s]};
+        \foreach \x in {0,1,2,3,4,5,6,7,8} {
+            \draw (\x,-1.85) -- (\x,-1.95);
+            \node[below, font=\footnotesize] at (\x,-1.95) {\x};
+        }
+    \end{tikzpicture}
+    \caption{Cue-based motor imagery trial structure of the BCI Competition~IV dataset~2a~\cite{brunner_bci_2008}. The baseline window used for ERD/ERS computation is highlighted before the cue. The motor imagery window starts at the cue onset at $t=2$\,s.}
+    \label{fig:trial-timing}
+\end{figure}
+
+Although the dataset contains nine subjects, the framework defaults to a single exemplar subject so that the visualisation tells one clean, well-understood story rather than averaging over very different recordings. The default exemplar is subject~A03 (training session), and this choice is made by an objective benchmark rather than by hand. The benchmark runs each of the nine subjects through the identical preprocessing pipeline and scores how clean its motor imagery ERD/ERS pattern is, rewarding deep contralateral hand desynchronisation and penalising the wrong lateralisation or a positive-sign central foot response. A lower score is cleaner. Subject~A03 is the cleanest with a score of $-118.9$, showing deep contralateral hand ERD and the expected central foot ERD. The previously used subject~A01 ranks only seventh with a score of $+38.6$, its feet response showing the wrong-sign synchronisation rather than the expected desynchronisation. Figure~\ref{fig:subject-selection} summarises the ranking across all nine subjects. Choosing A03 by a reproducible criterion keeps the analytic example defensible and lets the reader trust that the displayed lateralisation is genuine rather than an artefact of an idiosyncratic recording.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.85\linewidth]{graphics/figure-3-subject-selection.png}
+    \caption{Ranking of the nine subjects by motor imagery ERD/ERS cleanliness. Lower scores are cleaner. Subject~A03, the chosen exemplar, attains the lowest score.}
+    \label{fig:subject-selection}
+\end{figure}
+
+\subsection{Anatomical Template and Atlas}
+\label{subsec:anatomical-template}
+
+Because the BCI Competition~IV dataset~2a contains no anatomical MRI scans, the cortical surface used to anchor the visualisation must come from an external template. The framework uses a single skull-stripped T1-weighted volume from the Neurofeedback Skull-Stripped (NFBS) repository~\cite{puccio_nfbs_2016}, which distributes subject scans together with brain masks that have been manually verified. This decision serves design goal~(G1): rather than reconstructing a subject-specific cortex, the framework renders every electrode mapping onto the same reference brain, which both simplifies the pipeline and ensures consistent spatial context across subjects and sessions.
+
+Cortical parcellation uses the Destrieux~2009 atlas~\cite{destrieux_2010}, retrieved through the \texttt{nilearn} library~\cite{abraham_nilearn_2014}. The Destrieux atlas divides each hemisphere into 74 sulcal and gyral regions for a total of around 150 labels. This granularity is substantially higher than that of coarser atlases such as the Desikan-Killiany atlas~\cite{desikan_2006} and offers a better trade-off between interpretability and specificity for electrode-to-region mapping. The central sulcus and the pre- and post-central gyri, which together form the sensorimotor strip of primary interest in motor imagery~\cite{pfurtscheller_1999}, are represented in the Destrieux atlas as distinct regions. The lateralised variant of the atlas is used throughout, ensuring that homologous left- and right-hemisphere regions receive different labels and therefore distinct colours in the visualisation.
+
+The atlas and the template brain do not live in the same coordinate space, so the labels cannot simply be copied across. The Destrieux atlas is defined on the unbiased nonlinear MNI152 template, an average brain volume built from many young adults~\cite{fonov_2011}, whereas the NFBS template subject sits in its own native scanner space, tens of millimetres away from MNI. Aligning the two by their stored affine transforms alone leaves the labels sparse and misplaced, because an affine map cannot account for the very different shape of an individual cortex. To resolve this, the MNI152 Destrieux atlas is nonlinearly registered onto the template subject. The registration uses Symmetric Normalization (SyN)~\cite{avants_syn_2008}, a symmetric diffeomorphic registration algorithm that maximises the cross-correlation between the two images while preserving the topology of the brain and yielding the same result regardless of the order in which the images are presented. SyN is provided by the Advanced Normalization Tools (ANTs) framework, in which it ranked among the top performers in an unbiased registration evaluation~\cite{avants_ants_2011}. The moving image is the MNI152 template and the fixed image is the individual subject brain, so the resulting warp carries the atlas labels onto the individual cortex. Crucially, only the labels move. The cortical geometry extracted by Marching Cubes is unchanged, so the same mesh is simply relabelled to follow the individual's gyral and sulcal pattern.
+
+\section{Visual Encodings Design}
+\label{sec:visual-encodings}
+
+The framework exposes the data through three coordinated views (G4): a three-dimensional cortical map, a set of two-dimensional time-course plots, and a channel-by-time heatmap. The choice of encodings for each view is guided by the design goals introduced in Section~\ref{sec:design-goals} and by established perceptual principles for visual analytics~\cite{munzner_2014}.
+
+\subsection{3D Cortical Projection}
+\label{subsec:cortical-encoding}
+
+The central view of the framework is a three-dimensional rendering of a generic cortex onto which ERD/ERS activity is projected as a per-region heatmap overlay. Each electrode is assigned to one Destrieux region by projecting it radially inwards onto the nearest cortical crown, the gyral surface closest to the electrode, in a step described in detail in Chapter~4. This projection is computed in the atlas's own native MNI space, so it depends neither on the chosen template subject nor on the registration that warps the atlas onto that subject. Every vertex of the cortical mesh then inherits the ERD/ERS value of the region it belongs to. When multiple electrodes fall into the same region, their values are averaged. This region-based mapping is deliberately simpler than volumetric source reconstruction~\cite{michel_brunet_2019}: because (G1) explicitly excludes per-subject anatomy, a parametric inverse solution would neither be available nor particularly meaningful on the template brain, and a Destrieux-level mapping is sufficient to expose the spatial lateralisation that characterises motor imagery~\cite{pfurtscheller_1999,abiri_2019}.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}
+        % Left half: Blue to Gray (extended slightly past 5 to 5.02)
+        \shade[left color=blue!85, right color=gray!50] (0,0) rectangle (5.02,0.7);
+        % Right half: Gray to Red (starts exactly at 5)
+        \shade[left color=gray!50, right color=red!85] (5,0) rectangle (10,0.7);
+        
+        % Outer border (drawn on top to cleanly frame everything)
+        \draw (0,0) rectangle (10,0.7);
+        
+        % Labels
+        \node[below=3pt, font=\footnotesize] at (0,0)  {$-$\,max (ERD)};
+        \node[below=3pt, font=\footnotesize] at (5,0)  {0 (neutral)};
+        \node[below=3pt, font=\footnotesize] at (10,0) {$+$\,max (ERS)};
+        \node[above=3pt, font=\footnotesize\itshape] at (2.2,0.7) {Desynchronisation};
+        \node[above=3pt, font=\footnotesize\itshape] at (7.8,0.7) {Synchronisation};
+    \end{tikzpicture}
+    \caption{Diverging colour scale used for the ERD/ERS heatmap overlay. Blue encodes desynchronisation (ERD), dark grey marks the neutral midpoint, and red encodes synchronisation (ERS). The scale auto-normalises to the maximum absolute value at each time point.}
+    \label{fig:erd-ers-colourscale}
+\end{figure}
+
+The colour scale for the heatmap (Figure~\ref{fig:erd-ers-colourscale}) is a diverging blue-grey-red scheme, with saturated blue encoding strong desynchronisation (ERD, the dominant effect during motor imagery) and saturated red encoding synchronisation (ERS, characteristic of the post-movement rebound). Dark grey is used as the neutral midpoint as well as for regions to which no electrode is mapped, so that unmapped cortex recedes into the background instead of introducing visual noise. The scale auto-normalises to the maximum absolute value across mapped regions at the current time point, which keeps the full dynamic range of the palette in use regardless of the absolute magnitude of the signal. A diverging palette was chosen because ERD/ERS is a signed quantity with a meaningful zero~\cite{moreland_2016}, and blue-to-red is the convention most commonly used in the EEG literature for ERD/ERS maps~\cite{pfurtscheller_1999}.
+
+Because the cortical mesh contains very deep sulci and fine gyri, flat Phong shading alone makes it difficult to read the three-dimensional structure of the surface. In real-world lighting, concave regions such as creases and cavities receive less indirect (ambient) light than exposed surfaces, because the surrounding geometry partially blocks light paths from reaching them. Ambient occlusion is a shading technique that approximates this effect: for each surface point it estimates how much of the surrounding hemisphere is occluded by nearby geometry, and darkens the point proportionally. The framework applies this principle as Screen-Space Ambient Occlusion (SSAO)~\cite{mittring_2007}, a post-processing pass that performs the occlusion estimation entirely in screen space using the depth buffer rather than tracing rays through the full 3D scene. SSAO darkens surface regions that are locally concave, which visually deepens the sulci and strongly improves the perception of shape-from-shading on the cortex. This treatment is particularly important in heatmap mode, where the per-vertex colours would otherwise wash out the subtle shading cues that convey depth.
+
+\subsection{Time-Domain and Channel-Time Views}
+\label{subsec:time-views}
+
+Complementing the 3D cortical projection, the framework provides two two-dimensional views of the same ERD/ERS data. The first is a set of per-channel time-course curves that plot the percentage change in band power against epoch time. Users can switch between a \emph{motor strip} view (channels C3, Cz, C4, which sit directly over the primary sensorimotor area and carry most of the MI signal~\cite{pfurtscheller_1999}), an \emph{all averaged} view (mean across the 22~channels), an \emph{all individual} view (one line per channel, available when a single class is selected), or any individual channel of interest. A \emph{stacked} layout gives each selected class its own horizontal lane with an independent $y$-axis, while an \emph{overlay} layout plots all classes on shared axes with a common scale. The two layouts support comparison in different directions, between classes versus within classes.
+
+The second two-dimensional view is a channel-by-time heatmap in which rows are EEG channels and columns are time bins, with each cell coloured by the same diverging ERD/ERS scale as the 3D view. Channels are arranged in a fixed front-to-back order (\texttt{Fz} at the top, \texttt{POz} at the bottom), and three visual group separators divide them into frontal, central, centroparietal, and parietal bands, so that the spatial topology of the montage remains legible even in the flattened two-dimensional layout. The heatmap view is especially useful for identifying the temporal structure of ERD/ERS across all channels at once: a sustained blue band centred on the motor strip channels during the imagery window is the prototypical motor imagery signature.
+
+Both views share a common time axis with the 3D heatmap overlay and with the epoch scrubber in the timeline controls, which instantiates the coordinated-multiple-views paradigm of design goal~(G4). Clicking anywhere on either two-dimensional view moves the global playhead to the corresponding time point, and the 3D cortical colours update synchronously.
+
+\subsection{Derived Encodings: Contrast and Thresholding}
+\label{subsec:derived-encodings}
+
+To support more targeted analysis, two derived encodings extend the base heatmap. The first is a \emph{contrast} mode: when exactly two classes are selected, the frontend compares them directly instead of showing the cross-class average. This mode directly exposes the lateralisation between imagined left and right hand movement, which is the archetypal MI discrimination problem and the basis of most two-class BCIs~\cite{lotte_2018}. Contrast mode focuses on exactly one phenomenon at a time, either desynchronisation (ERD) or synchronisation (ERS), selected by a toggle that defaults to ERD. For the chosen phenomenon, each cortical region is painted in the colour of the class that exhibits the stronger effect there. The shade of that colour scales with the inter-class magnitude difference, so a region where the two classes behave alike, with no clear winner, stays neutral grey. The earlier design displayed the signed difference on the diverging blue-grey-red scale, but that scale conflated two opposite effects, because a region could lean towards one class either because that class desynchronises or because the other class synchronises. Painting each region in the winning class's own colour removes this ambiguity, and the diverging colour-scale legend is therefore replaced by a class-swatch legend that names the active phenomenon and shows the colour of each compared class. In the curves view, the difference curve is added as an extra curve, drawn dashed in the overlay layout and given its own lane in the stacked layout. The second derived encoding is an \emph{ERD threshold}: a user-controlled slider hides any region whose absolute ERD/ERS value falls below a chosen percentage, rendering those regions as neutral grey. This allows the user to suppress low-amplitude noise and focus on the regions with the strongest modulation, in the spirit of attenuating clutter through filtering rather than displacement~\cite{ellis_dix_2007}.
+
+\section{Interaction Design}
+\label{sec:interaction-design}
+
+Each visible control in the dashboard maps onto one of the design goals from Section~\ref{sec:design-goals}, and in particular onto the Visual Analytics loop described by Keim~et~al.~\cite{keim_2008}. The \emph{dataset panel} on the left holds metadata, class and run selectors, band and heatmap toggles, and analysis tools. The 3D \emph{viewer} in the centre supports rotation, zooming, panning, hover-based region identification, and an optional three-viewport split. The \emph{timeline} at the bottom contains the epoch scrubber, playback controls, zoom, and the curve/heatmap child views.
+
+\paragraph{Time travel.} A central interaction in the framework is the ability to \emph{scrub} through the average epoch at any speed. The timeline exposes a styled range input over the interval $[-0.5, 4.0]$\,s and a play button that advances the current time index at a user-selected rate (0.5$\times$, 1$\times$, 2$\times$, or 4$\times$). Changing the current index triggers an immediate recolouring of the 3D heatmap and moves the playhead on both two-dimensional views. This instantiates the overview-and-detail pattern of Shneiderman~\cite{shneiderman_1996}, situated within the Visual Analytics process of Keim~et~al.~\cite{keim_2008}: users can either let the time cursor sweep the entire epoch to obtain an overview of the ERD/ERS dynamics, or pause at any time point to inspect its spatial layout in detail.
+
+\paragraph{Run selection and per-trial aggregation.} The backend exports the per-trial ERD/ERS arrays rather than pre-averaged curves, which allows the frontend to re-aggregate trials on demand. Six toggle buttons in the dataset panel expose the six runs of the selected session. Toggling a run recomputes the class averages in a \texttt{useMemo} hook~\cite{react_hooks_2019}, and the updated arrays are propagated to every child view. This design directly supports the per-run inspection that experimenters typically do when looking for run-to-run variability, without any additional backend round-trips.
+
+\paragraph{Contrast mode and thresholding.} As described in Section~\ref{subsec:derived-encodings}, contrast mode is automatically enabled when exactly two classes are selected. Because each region is painted in the winning class's own colour, the comparison is order-independent, so there is no class-ordering choice to make. Instead, a toggle selects which phenomenon to contrast, either ERD or ERS, defaulting to ERD. For the same reason the difference curve in the curves view is shown as an unsigned magnitude, since the brain colours by the stronger class either way and the sign of the difference would carry no user-facing meaning. The ERD threshold slider, also in the dataset panel, controls the global suppression of low-magnitude regions. These controls are examples of the filter-and-details interaction idiom and are the principal tools by which users move from an overview of all four classes to a focused, two-class discrimination view.
+
+\paragraph{Midline mirroring.} A small number of electrodes lie on the midline of the montage, namely Fz, FCz, Cz, CPz, Pz, and POz. These electrodes sit over the longitudinal fissure between the two hemispheres, so the hemisphere they belong to is inherently ambiguous in a lateralised atlas. An optional Mirror control resolves this by applying each midline electrode's value to both its left and its right mirror regions, rather than committing to one arbitrary hemisphere. This keeps the cortical overlay symmetric across the midline where the recording itself cannot disambiguate the side.
+
+\paragraph{Multi-view layout.} A final, optional interaction allows users to switch the single interactive OrbitControls camera for a three-viewport layout that shows the left hemisphere, a top-down view, and the right hemisphere simultaneously. This layout is designed for didactic settings where the lateralisation of motor imagery is the primary teaching objective, and it is the one interaction mode in which camera control is intentionally removed. Each viewport uses a fixed camera angle, which removes the navigational overhead of free 3D camera control and lets users focus on the lateralisation pattern itself.
+
+Taken together, the interactive mechanisms described in this section, the visual encodings of Section~\ref{sec:visual-encodings}, and the two-tier architecture of Section~\ref{sec:system-architecture} form the methodological backbone of the framework. Chapter~4 now describes how each of these elements is implemented in practice.
+
+\section{System Architecture}
+\label{sec:system-architecture}
+
+The framework is organised as a two-tier system in which an offline Python backend performs all data processing once and writes self-contained JSON and PLY artefacts, and an in-browser frontend renders those artefacts as an interactive dashboard. This separation is driven directly by the design goals: running the heavy numerical work on the server (scientific Python libraries, Marching Cubes, MNE preprocessing) keeps the browser-side code small and fast enough to meet (G3), while writing the results as static files removes the need for a running server at demonstration time, which is the strongest possible form of (G2). Figure~\ref{fig:architecture} gives a high-level overview. The two tiers are then detailed in Section~\ref{subsec:backend} and Section~\ref{subsec:frontend}.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-3-architecture.png}
+    \caption{High-level architecture of the framework. The Python backend runs as an offline batch job that emits static PLY and JSON artefacts, which the browser-only frontend then consumes and renders.}
+    \label{fig:architecture}
+\end{figure}
+
+\subsection{Backend Pipeline}
+\label{subsec:backend}
+
+The backend is organised as a Python package (\texttt{backend/}) with a single entry point that runs the full pipeline in six sequential steps. All configuration is read from a \texttt{.env} file through a \texttt{Config} dataclass. This includes input paths, parameters, and feature flags, and avoids hard-coded constants so that the pipeline is reproducible across different development machines. The six steps are briefly summarised below and described in full technical detail in Chapter~4.
+
+\paragraph{NIfTI loading.} The T1w volume from NFBS and its accompanying brain mask file~\cite{puccio_nfbs_2016} are loaded via \texttt{nibabel}~\cite{brett_nibabel_2020}. The mask is applied explicitly to the T1w volume to produce a sharp masking boundary, which improves the quality of the subsequent isosurface extraction.
+
+\paragraph{Destrieux atlas registration and gap-fill.} The Destrieux~2009 atlas~\cite{destrieux_2010} is fetched through \texttt{nilearn}~\cite{abraham_nilearn_2014}. By default the pipeline then registers the atlas onto the template subject, nonlinearly warping the MNI152 Destrieux labels onto the individual cortex with SyN, as described in Section~\ref{subsec:anatomical-template}. This step is on by default and degrades gracefully to a plain affine resample when the registration toolkit is unavailable. The warped labels are sampled onto the subject's voxel grid with nearest-neighbour interpolation to preserve crisp label boundaries. Unlabelled brain voxels inside the mask are filled with the label of their nearest labelled neighbour via a Euclidean distance transform~\cite{felzenszwalb_huttenlocher_2012}, guaranteeing that every brain voxel carries a region identifier.
+
+\paragraph{Region palette construction.} A colour is assigned to each Destrieux region by sampling the \texttt{gist\_ncar} colormap at evenly spaced intervals. The palette is used both for the static brain mesh rendering (when the heatmap is off) and for looking up per-region colours on demand.
+
+\paragraph{Mesh generation via Marching Cubes.} The cortical surface is extracted from the masked T1w volume using the Marching Cubes algorithm~\cite{lorensen_cline_1987} as implemented in \texttt{scikit-image}~\cite{vanderwalt_scikit_image_2014}. Because Marching Cubes produces vertices in voxel coordinates, each vertex can be assigned a Destrieux label by direct lookup in the atlas volume, which is both simpler and more accurate than the inverse transform required when the mesh is produced by Alpha-shapes from a jittered point cloud. The resulting mesh can optionally be decimated to a configurable target face count via quadric edge collapse~\cite{garland_heckbert_1997} and is exported as a PLY file with per-vertex colours and normals.
+
+\paragraph{Electrode-to-region mapping.} The positions of the 22~EEG channels are obtained from MNE-Python's \texttt{standard\_1020} montage~\cite{gramfort_2013,jurcak_2007}. Each position is projected radially inwards onto the nearest cortical crown, and the region of the crown it lands on becomes the electrode's assigned region. This mapping is performed in the atlas's own native MNI space, so it is independent of the chosen template subject and of the registration applied to the atlas in the previous step. The same step also records, for each vertex of the cortical mesh, the Destrieux region identifier that was forward-carried during mesh generation. The full mapping is serialised as \texttt{region\_metadata.json}.
+
+\paragraph{EEG processing and export.} The GDF file of the selected subject, by default the exemplar subject~A03 chosen in Section~\ref{subsec:dataset-iv2a}, is loaded with MNE-Python~\cite{gramfort_2013} and passed through a sequence of preprocessing stages. First, the signal is re-referenced using Current Source Density (CSD), a surface-Laplacian transform that is reference-free and therefore removes the spatial bias introduced by the original left-mastoid recording reference. Because CSD is a spatial derivative that attenuates the broad frontal far-field of ocular artefacts, a separate ocular-artefact regression step is not required on this default path. Second, the broadband signal is band-pass filtered into the two motor-imagery rhythms of interest, the Mu band (8--13\,Hz) and the Beta band (13--30\,Hz)~\cite{pfurtscheller_1999}. The continuous recording is then epoched around each cue using the window $[-0.5,\,4.0]$\,s introduced in Section~\ref{subsec:dataset-iv2a}, and instantaneous band power is computed from the analytic signal obtained by the Hilbert transform~\cite{clochon_1996,pfurtscheller_1999}. Each trial is finally expressed as a percentage change relative to its own pre-cue baseline window $[-0.5,\,0.0]$\,s, which yields the canonical ERD/ERS definition in which negative values denote desynchronisation and positive values denote synchronisation. Rather than averaging across trials at this stage, the full per-trial array of shape \texttt{(n\_trials, n\_channels, n\_times)} is retained for each class. The trial arrays, the per-class run indices derived from the GDF run-start markers, the channel-to-region mapping produced in step~5, and the dataset metadata are then serialised into a compact JSON representation that is written to \texttt{eeg\_data.json}. Keeping per-trial data in the export is what later allows the frontend to re-aggregate trials by run on demand without contacting the backend.
+
+The three exported artefacts are served as ordinary static files from any web host, with no server-side processing at request time. With the decimation step disabled in the configuration used here, the PLY mesh is exported as the full Marching Cubes surface of 240{,}040 vertices and 477{,}984 faces, at around 18~MB. The \texttt{region\_metadata.json} file is around 2~MB, dominated by the per-vertex region identifier array. Because the export retains the full per-trial arrays rather than class averages, the \texttt{eeg\_data.json} file is around 8.5~MB, with each trial stored as a roughly ninety-point downsampled time course.
+
+\subsection{Frontend Architecture}
+\label{subsec:frontend}
+
+The frontend is a single-page application built with Next.js (version~16, App Router) and React~19. All application state lives in a single root component that fetches the \texttt{eeg\_data.json} artefact on mount, while the 3D viewer separately loads the cortical mesh and the region metadata, and distributes the data to three child components: a \emph{dataset panel} on the left, a \emph{3D cortical viewer} in the centre, and a \emph{timeline} at the bottom. This three-panel layout follows the convention established by mature neuroimaging viewers such as FreeSurfer's Freeview, MNE's \texttt{Brain} viewer, BrainStorm, and SPM, in which the user sees \emph{what data is being viewed} on the left, \emph{the brain itself} in the centre, and \emph{the temporal evolution of the signal} at the bottom. The layout was settled on early in the project after reviewing sketches of alternative arrangements.
+
+The 3D viewer is implemented directly against \texttt{three.js}~\cite{cabello_threejs} without a higher-level wrapper such as React-Three-Fiber. This choice is motivated by the very small number of scene objects (a single mesh, a few lights, and the orbit camera) and by the need for fine-grained control over the render loop, the SSAO post-processing pass, and the raycasting used for hover detection. The cortical mesh is loaded directly from the PLY file via the built-in \texttt{PLYLoader}, and per-vertex normals baked by the backend are used as-is rather than recomputed on the client, which preserves the subtle shading detail on the sulci.
+
+\subsection{Data Flow}
+\label{subsec:data-flow}
+
+Figure~\ref{fig:data-flow} traces the end-to-end flow from raw recordings to rendered frames. The backend runs once as an offline batch job and writes its three artefacts into the frontend's \texttt{public/data/} directory. At runtime the browser fetches the PLY mesh once, uploads its vertex positions, colours, and normals into a \texttt{BufferGeometry} on the GPU, and fetches the two JSON files into JavaScript objects. From that point onward, every interactive update is handled entirely on the client. Whether the user changes the time index, toggles a class, or switches frequency band, the per-vertex colour buffer is re-computed in JavaScript, uploaded to the GPU as an updated buffer attribute, and the scene is re-rendered in the next animation frame. No further server communication takes place, which is what makes the browser-only delivery goal~(G2) achievable in practice.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-3-end-to-end-flow.png}
+    \caption{End-to-end data flow from the raw EEG and anatomical inputs to an interactive browser frame. All heavy computation happens on the backend in an offline batch. The browser only ever performs $O(\#\text{vertices})$ colour updates per frame.}
+    \label{fig:data-flow}
+\end{figure}

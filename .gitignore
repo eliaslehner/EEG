@@ -1,0 +1,28 @@
+# Virtual environment
+venv
+.venv
+
+# Others
+.DS_Store
+.vscode
+
+# Safety
+.env
+/bsc/thesis-proposal/
+/.playwright-mcp/
+
+# Raw BCI Competition recordings are supplied locally.
+data/eeg/*.[gG][dD][fF]
+
+# Python bytecode
+*.pyc
+
+# Frontend
+.next
+node_modules
+
+# Generated debug + backup views (regenerable via python -m backend.main)
+data/model/mapped/brainmapping_exports/brain_mesh_pregap_mapped.ply
+data/model/mapped/brainmapping_exports/template_destrieux_mapped.ply
+data/model/mapped/brainmapping_exports/brain_mesh_unregistered_mapped.ply
+data/model/mapped/brainmapping_exports/region_metadata.unregistered.json

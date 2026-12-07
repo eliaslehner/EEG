@@ -1,0 +1,354 @@
+% Chapter 4 - Implementation
+This chapter presents an overview of the implementation for the software pipeline. The first section~\ref{sec:data-preparation}, shortly describes what data was acquired for the backend pipeline. Section~\ref{sec:backend-impl} ingests the raw data and handles the generation of the cortical mesh, the mapping of electrodes to anatomical regions and the processing of EEG signals. The last section,~\ref{sec:frontend-impl}, introduces how the processed data integrates with the browser implementation, including state management, the 3D cortical viewer, and the timeline.
+
+\section{Data Preparation}
+\label{sec:data-preparation}
+
+The framework accepts three independent data inputs which are prepared once, before the pipeline runs. The first input is the anatomical template: a skull-stripped T1-weighted volume and its accompanying brain mask, both stored as NIfTI files. The volume used in this thesis (\texttt{A00063008}) originates from the Nathan Kline Institute Rockland Sample~\cite{nki_rockland_2012} and was redistributed in skull-stripped form through the Neurofeedback Skull-Stripped repository~\cite{eskildsen_beast_2012}. Crucially, this template is a representative anonymised subject and not the anatomical scan of any participant in the BCI Competition~IV dataset~2a, which provides no per-subject MRI~\cite{brunner_bci_2008}. The cortical mesh therefore serves as a stable spatial reference onto which sensor-level activity is projected through the standard 10--20 montage~\cite{jurcak_2007}. The full T1w volume and its mask are stored in the \texttt{data/nfbs/} directory and loaded in tandem so that the masking boundary can be applied explicitly rather than inherited from a pre-stripped file.
+
+The second input is the Destrieux~2009 cortical atlas~\cite{destrieux_2010}, which is fetched automatically on first use through the \texttt{nilearn} \texttt{fetch\_atlas\_destrieux\_2009} helper function~\cite{abraham_nilearn_2014}. The atlas is downloaded once, cached locally, and resampled to the template's voxel grid by nearest-neighbour interpolation so that label boundaries remain sharp.
+
+The third input is the BCI Competition~IV dataset~2a itself~\cite{brunner_bci_2008}, which is distributed as a set of General Data Format (GDF) files, one per subject and session (for example \texttt{A03T.gdf} for subject~A03, training session). In this use case it has to be specifically a file containing the character \texttt{T} in its filename, because the pipeline is designed to process only sessions which contain the event codes for each possible event. The GDF files are stored in \texttt{data/eeg/} and loaded with the \texttt{mne} library~\cite{gramfort_2013}.
+
+\section{Backend Implementation}
+\label{sec:backend-impl}
+
+The backend is implemented as a Python package under \texttt{backend/} that groups the pipeline into six functional modules (Figure~\ref{fig:backend-modules}): \texttt{eeg}, \texttt{electrode}, \texttt{model}, \texttt{regions}, \texttt{testing}, and \texttt{viewer}. A single entry point, \texttt{backend/main.py}, drives the six processing steps in sequence: loading the NIfTI volumes, fetching the Destrieux atlas and gap-filling, building the region palette, generating the cortical mesh with forward-carried region IDs, mapping the 10--20 electrode set onto Destrieux regions, exporting the resulting JSON to the frontend, and finally processing the EEG recording. The \texttt{Config} dataclass in \texttt{backend/config.py} centralises all paths, numerical parameters, and feature flags, reading their default values from a \texttt{.env} file via \texttt{python-dotenv} and exposing derived paths (such as the mapped PLY path and the two output JSON paths) as \texttt{@property} attributes. Device selection is resolved automatically: when the \texttt{DEVICE} environment variable is set to \texttt{auto}, the helper \texttt{\_resolve\_device} prefers CUDA, then Apple MPS, and otherwise falls back to CPU, which makes the same pipeline runnable on all development machines used throughout this thesis.
+
+\begin{figure}[ht]
+\dirtree{%
+.1 backend/.
+.2 eeg/.
+.2 electrode/.
+.2 model/.
+.2 regions/.
+.2 testing/.
+.2 viewer/.
+.2 \_\_init\_\_.py.
+.2 .env.
+.2 config.py.
+.2 main.py.
+}
+\caption{Module structure of the backend application.}
+\label{fig:backend-modules}
+\end{figure}
+
+\subsection{Cortical Mesh Generation}
+\label{subsec:mesh-impl}
+
+The cortical mesh generation is the most computationally expensive step of the pipeline and is implemented in \texttt{backend/model/pointcloud.py} on top of \texttt{\seqsplit{numpy}}, \texttt{\seqsplit{scikit-image}}, and Open3D. An earlier prototype used an Alpha-shapes approach~\cite{edelsbrunner_alpha_1994}, as exposed by Open3D's \texttt{create\_from\_point\_cloud\_alpha\_shape}~\cite{zhou_open3d_2018}, in which a point cloud was sampled from the volume, jittered, and wrapped with a surface. The mesh quality was highly sensitive to the jitter amount and the alpha parameter: small changes oscillated between over-smoothed surfaces that erased sulcal detail and fragmented meshes with holes near the cortical surface, and the wrapped output captured comparatively little of the gyral relief that the rendered cortex relies on for spatial orientation. The result was a coarsely shaped mesh whose per-region colouring looked plausible in some areas but inconsistent across runs and outright wrong in others, which is what motivated the switch to a deterministic isosurface extractor.
+
+The current implementation replaces Alpha shapes with the Marching Cubes algorithm~\cite{lorensen_cline_1987} as provided by the \texttt{marching\_cubes} function in \texttt{scikit-image} package~\cite{vanderwalt_scikit_image_2014}. Marching Cubes extracts an isosurface directly from the 3D volume at a configurable intensity level (default \texttt{MC\_LEVEL=0.15} on the $[0,1]$-normalised masked T1w), and because it operates on the voxel grid itself, the returned vertex coordinates are already in voxel space. This property is the key to the \emph{forward-carry} strategy described below.
+
+The mesh produced by Marching Cubes typically contains several hundred thousand faces, which is more than is strictly necessary for interactive rendering in the browser. The pipeline therefore applies an optional mesh decimation step using Open3D's \texttt{\seqsplit{simplify\_quadric\_decimation}}~\cite{zhou_open3d_2018}, which reduces the face count to a configurable target (default 300\,000) while preserving the overall cortical shape. Decimation is performed while the vertices are still in voxel space so that the simplified vertices continue to map correctly to atlas labels in the next step.
+
+\paragraph{Forward-carry region assignment.} Each vertex is then assigned a Destrieux region identifier by direct lookup. The implementation in \texttt{assign\_vertex\_region\_ids} rounds every vertex coordinate to the nearest integer voxel index, clips it to the volume bounds, and indexes into the resampled atlas:
+
+\begin{lstlisting}[caption={Forward-carry region assignment in \texttt{assign\_vertex\_region\_ids}.},label={lst:forward-carry}]
+def assign_vertex_region_ids(vertices_voxel, atlas_volume):
+    voxel_ijk = np.round(vertices_voxel).astype(np.int64)
+    for dim in range(3):
+        voxel_ijk[:, dim] = np.clip(
+            voxel_ijk[:, dim], 0, atlas_volume.shape[dim] - 1
+        )
+    return atlas_volume[voxel_ijk[:, 0],
+                        voxel_ijk[:, 1],
+                        voxel_ijk[:, 2]].astype(np.int32)
+\end{lstlisting}
+
+In addition to switching the mesh algorithm, the pipeline was reordered so that the Destrieux region identifier of every vertex is assigned while the mesh is still in voxel space, before any centring or y-axis flip. This forward-carry strategy replaces the earlier reverse-transform path, which reconstructed an inverse affine on every load to look up labels for vertices that had already been moved into rendering coordinates. The reordering is conceptually independent of the choice of mesh algorithm, but it becomes trivially correct under Marching Cubes because the returned vertices already sit on integer voxel positions. No inverse affine, no y-axis flip, and no centroid subtraction are needed, because the transforms that position the mesh in front of the camera happen \emph{after} the region IDs have been captured.
+
+\paragraph{Gap-fill via mesh adjacency.} A small fraction of vertices inevitably land on atlas label zero (unlabelled), typically at the brain surface where the resampled Destrieux atlas does not perfectly cover every voxel. An earlier version of the pipeline filled these gaps using a volumetric Euclidean distance transform via \texttt{scipy.ndimage}~\cite{virtanen_scipy_2020}. That approach is still used at the volume level inside \texttt{\seqsplit{gap\_fill\_labels}} (see \texttt{\seqsplit{backend/regions/atlas.py}}). Because isosurface vertices do not live on a regular grid, however, a mesh-adjacency-based approach turned out to be both simpler and more accurate at the vertex level. The function \texttt{\seqsplit{fill\_unlabelled\_from\_neighbours}} builds an adjacency map from the triangle faces and for each unlabelled vertex adopts the most common non-zero label among its direct mesh neighbours. The pass is repeated in breadth-first search-like fashion until no further vertices can be filled.
+
+\paragraph{Orientation and export.} After region assignment and colouring, the mesh is centred on the origin and its y axis is negated to match the screen-up convention of the Three.js scene. The y-axis flip inverts the mesh handedness, so the face winding order is reversed (\texttt{faces[:, ::-1]}) before Open3D recomputes the vertex normals through \texttt{compute\_vertex\_normals}. This keeps the surface normals pointing outwards, which is what the lighting model in the frontend expects. The frontend itself renders the cortex with \texttt{THREE.DoubleSide}, so both faces of every triangle are drawn. The winding flip therefore does not affect visibility, but it does ensure that the diffuse and specular terms in the Phong shader are evaluated against outward-facing normals. The final mesh is written to disk in PLY format with per-vertex colours and normals baked in.
+
+\subsection{Destrieux Atlas and Electrode Mapping}
+\label{subsec:electrode-impl}
+
+The Destrieux atlas is fetched and resampled once per run by \texttt{\seqsplit{fetch\_and\_resample\_atlas}}. Because the atlas is delivered as a volumetric NIfTI in MNI space, it must be resampled into the subject's voxel grid before it can be used. \texttt{\seqsplit{nilearn.image.resample\_to\_img}} performs this step with the \texttt{nearest} interpolation method so that label boundaries remain crisp. After resampling, the pipeline calls \texttt{gap\_fill\_labels}, which uses \texttt{scipy.ndimage.distance\_transform\_edt}~\cite{virtanen_scipy_2020} to assign the nearest labelled neighbour to each unlabelled voxel inside the brain mask. This volumetric gap-fill ensures that a label is eventually reached when the cortical surface is queried.
+
+\paragraph{Registration onto the subject.} The affine-only resample above honours only the stored affine matrices, and because the template subject sits in native scanner space rather than MNI space, the resampled labels land sparse and misplaced. To correct this, \texttt{register\_atlas\_to\_subject} in \texttt{backend/regions/registration.py} warps the atlas onto the subject before it is used to colour the mesh. The function registers the MNI152 template brain to the subject brain and applies the resulting transform to the atlas labels, so the individual brain shape is preserved and only the labels move. The registration uses the \texttt{antspyx} library, the Python binding for the ANTs toolkit~\cite{avants_ants_2011}, with \texttt{type\_of\_transform=SyN} by default, while the MNI152 template itself is loaded through \texttt{nilearn}~\cite{abraham_nilearn_2014}. The step degrades gracefully: when \texttt{antspyx} is not installed, the function returns nothing and the pipeline falls back to the affine-only resample described above. The whole step is gated behind the \texttt{USE\_REGISTRATION} flag, which defaults to on.
+
+Electrode positions are obtained from MNE's \texttt{standard\_1020} montage~\cite{gramfort_2013}, which returns a scalp position in metres for each channel. These are scalp points, not cortical coordinates: they sit roughly 10--25\,mm outside the cortical ribbon, so they have to be projected inward before a region can be read off. The positions are converted to millimetres and then mapped into voxel space through the inverse of the atlas affine matrix:
+
+\begin{lstlisting}[caption={MNI-to-voxel coordinate mapping in \texttt{mni\_to\_voxel}.},label={lst:mni-to-voxel}]
+def mni_to_voxel(mni_coords_metres, nii_affine):
+    inv_affine = np.linalg.inv(nii_affine)
+    mni_mm = mni_coords_metres * 1000.0
+    mni_hom = np.append(mni_mm, 1.0)
+    return (inv_affine @ mni_hom)[:3]
+\end{lstlisting}
+
+Importantly, this mapping runs against the native Destrieux atlas in its own MNI space, fetched un-resampled by \texttt{fetch\_destrieux\_native}. Both the electrode montage and the atlas live in MNI space, so the region under an electrode is answered there directly, decoupled from the subject and from the registration above. This keeps the electrode-to-region assignment independent of any residual misalignment in the subject grid.
+
+The mapped position corresponds to the scalp surface, which is outside the cortex. To find the cortical region underneath each electrode, the pipeline marches a ray inward from the scalp position in half-voxel steps towards the centroid of the labelled cortex, stopping as soon as it hits a labelled atlas voxel (Figure~\ref{fig:ray-cast}). Before the ray is cast, a thin nearest-cortex shell is added around the ribbon: a Euclidean distance transform (\texttt{scipy.ndimage.distance\_transform\_edt}~\cite{virtanen_scipy_2020}) dilates every cortical label outward by up to \texttt{shell\_voxels=6} voxels, giving the inward ray a cortical crown to hit at the surface. This dilation matters most for midline electrodes: rather than plunging down the interhemispheric fissure into the cingulate, they land on the medial crown, for example the paracentral region. The first labelled voxel hit by the ray becomes the electrode's assigned region.
+
+This projection is honest about one inherent limitation. Lateral electrodes such as C3 and C4 sit clearly over one hemisphere and are mapped unambiguously, but a truly midline electrode such as Cz, Fz, Pz, FCz, CPz, or POz overlies the longitudinal fissure. Its region, for example the paracentral lobule, is meaningful, but whether it belongs to the left or right hemisphere is inherently ambiguous in a lateralised atlas and is not resolved here.
+
+\begin{figure}[htbp]
+    \centering
+    \begin{tikzpicture}[font=\footnotesize, >={Stealth[length=2.2mm]},
+        lab/.style={align=center, font=\footnotesize},
+        lead/.style={gray!60!black, ->, shorten >=2pt}]
+
+        % Scalp (outer) and brain mask (inner)
+        \draw[thick, fill=gray!8] (0,0) circle (3);
+        \draw[thick, fill=blue!10, draw=blue!55!black] (0,0) circle (2);
+
+        % Key points: electrode on scalp, first labelled voxel, centroid
+        \coordinate (E) at (135:3);
+        \coordinate (H) at (135:2);
+        \coordinate (C) at (0,0);
+
+        % Ray (electrode -> first labelled voxel) and its continuation
+        \draw[thick, dashed, ->] (E) -- (H);
+        \draw[thin, dotted, gray] (H) -- (C);
+
+        % Half-voxel sample steps along the ray
+        \foreach \t in {0.3,0.55,0.8}
+            \fill[white, draw=black, thin] ($(E)!\t!(H)$) circle (1.3pt);
+
+        % First labelled voxel (assigned region)
+        \draw[fill=green!40, draw=green!55!black, thick]
+            ($(H)+(-0.05,-0.05)$) rectangle ($(H)+(0.05,0.05)$);
+
+        % Electrode and centroid markers
+        \fill (E) circle (2.2pt);
+        \draw[thick] ($(C)+(-0.12,0)$)--($(C)+(0.12,0)$)
+                     ($(C)+(0,-0.12)$)--($(C)+(0,0.12)$);
+
+        % Labels
+        \node[lab, anchor=south east] at ($(E)+(0.05,0.1)$) {electrode (C3)};
+        
+        % Shifting this node from (1.3,2.0) to (2.8,2.0) moves it right at the same height
+        \node[lab, anchor=west] (fl) at (2.8,2.0)
+            {cortical crown\\(assigned region)};
+            
+        % Arrow added back with an adjusted bend for the longer distance
+        \draw[lead] (fl.west) to[bend left=20] (H);
+        
+        \node[lab, anchor=west] at ($(C)+(0.2,-0.25)$) {cortex centroid};
+        \node[lab] at (0,-2.5) {scalp surface};
+        \node[lab, text=blue!55!black] at (0,-1.15) {labelled cortex};
+    \end{tikzpicture}
+    \caption{Electrode-to-region assignment by inward ray-casting: a ray is marched from the electrode towards the labelled-cortex centroid and stops at the dilated cortical crown, whose label becomes the electrode's region.}
+    \label{fig:ray-cast}
+\end{figure}
+
+The complete electrode pipeline assembles a JSON structure containing the Destrieux region list with identifiers, names, and palette colours. It also stores the list of twenty-two electrodes with their channel names, MNI coordinates, voxel hit points, and assigned region identifiers, a reverse mapping from region identifiers to lists of electrodes, and the forward-carried per-vertex region identifier array computed during mesh generation. This last field is the largest single part of the output file and is what allows the frontend to look up the region under the mouse cursor in constant time. The final JSON, written to \texttt{region\_metadata.json}, is the bridge between the backend's anatomical data and the frontend's interactive rendering.
+
+\subsection{EEG Signal Processing}
+\label{subsec:eeg-impl}
+
+The EEG processing pipeline lives in the \texttt{backend/eeg/} sub-package and is split into three modules: \texttt{loader.py} for GDF loading and event extraction, \texttt{processing.py} for preprocessing and ERD/ERS computation, and \texttt{export.py} for JSON serialisation and synthetic data generation. The top-level orchestrator \texttt{run\_eeg\_pipeline} is called once from \texttt{main.py} as the sixth and final step of the pipeline.
+
+\paragraph{Preprocessing.} Raw GDF files are loaded with \texttt{mne.io.read\_raw\_gdf} and \texttt{\seqsplit{mne.events\_from\_annotations}}. After channel renaming and EOG tagging, the default preprocessing sequence consists of three steps in the following order:
+
+\begin{enumerate}
+    \item \textbf{Channel Picking.} The 22~EEG channels are picked and the three EOG channels are dropped, so the remainder of the pipeline operates on the EEG montage only.
+    \item \textbf{CSD Re-referencing.} The standard 10-05 montage (MNE-Python's \texttt{\seqsplit{standard\_1005}}) is set on the picked channels, and \texttt{\seqsplit{mne.preprocessing.compute\_current\_source\_density}} applies a surface Laplacian using the spherical-spline method~\cite{perrin_1989}. CSD is reference-free and spatially sharpening: it suppresses volume conduction and localises focal sensorimotor (de)synchronisation, recovering feet imagery's central vertex ERD and giving crisp contralateral hand ERD. CSD is preferred over a Common Average Reference (CAR) because averaging over only these 22 fronto-centro-parietal electrodes, with no occipital or temporal coverage, is a spatially biased reference. When a class (de)synchronises across the whole montage, that shift moves the common average and leaks common-mode power into every channel, which can invert feet imagery's true central ERD into a spurious all-channel ERS. CAR is therefore kept only as a legacy \texttt{reference=car} option for comparison. Because CSD is a spatial derivative, it also attenuates the broad frontal EOG far field, so the explicit EOG-regression step is dropped on this default path.
+    \item \textbf{Bandpass Filter.} Finally a broad bandpass filter of 0.5--40\,Hz is applied to remove DC drift and high-frequency noise while retaining both the Mu and Beta bands of interest.
+\end{enumerate}
+
+On the legacy \texttt{reference=car} path the order differs: the common average reference is set first, then ocular artefacts are removed via linear regression using \texttt{\seqsplit{mne.preprocessing.EOGRegression}}~\cite{gramfort_2013}, which implements the regression method of Gratton et al.~\cite{gratton_1983} and fits a linear model from the three EOG channels onto the 22~EEG channels and subtracts the predicted component. EOG regression runs after the reference is set because \texttt{EOGRegression.fit} requires the average reference. If the regression fails (for example because the EOG channels are flat), the code falls back to a 2\,Hz high-pass filter that at least removes the slow EOG drifts. The EEG channels are then picked and the same bandpass filter is applied.
+
+\paragraph{Epoching.} Epochs are extracted with \texttt{mne.Epochs} around the four motor imagery cue events (codes \texttt{769}--\texttt{772}) over the interval $[-0.5, 4.0]$\,s relative to cue onset. Artefact trials, marked by the dataset organisers with event code \texttt{1023}, are rejected as follows: the pipeline first collects all samples carrying the \texttt{1023} code, then drops every epoch whose cue onset falls within one epoch duration of any of those samples. The window spans one epoch duration (4.5\,s), which is intentionally loose because the artefact marker is not always placed exactly on the cue onset. It is wide enough to catch the intended trial without accidentally dropping neighbours.
+
+\paragraph{Band power and ERD/ERS computation.} For each frequency band (Mu: 8--13\,Hz, Beta: 13--30\,Hz), the pipeline bandpass-filters a copy of the signal to the target band and applies the Hilbert transform from \texttt{scipy.signal}~\cite{virtanen_scipy_2020} to obtain the analytic signal. Instantaneous band power is then given by the squared magnitude of the analytic signal, $|\mathcal{H}\{x(t)\}|^2$. This Hilbert-envelope approach is faster than Morlet wavelet convolution and gives a clean time-varying power estimate that is well-suited to the roughly 50\,ms temporal resolution of the exported data. Crucially, the Hilbert power is now taken on the continuous band-filtered signal and only then epoched. Computing power on the continuous signal avoids the transform edge artefacts that arise when the Hilbert transform is applied to each short epoch independently.
+
+Event-related desynchronisation/synchronisation is the percentage change in band power relative to the baseline window $[-0.5, 0.0]$\,s:
+\begin{equation}
+\mathrm{ERD/ERS}(t) = \frac{P(t) - P_{\mathrm{baseline}}}{P_{\mathrm{baseline}}} \times 100\%,
+\label{eq:erd-ers}
+\end{equation}
+where $P(t)$ is the band power at time $t$ and $P_{\mathrm{baseline}}$ is the mean power over the baseline window. The backend no longer evaluates Equation~\ref{eq:erd-ers} itself. Instead, \texttt{\seqsplit{compute\_band\_normalized\_power}} divides each trial by a per-class grand baseline, the mean baseline-window power over all of that class's trials and baseline samples, per channel. The export therefore carries per-trial band power normalised to roughly 1.0 at baseline rather than a finished percentage. The browser then averages the selected trials and applies the single baseline ratio of Equation~\ref{eq:erd-ers} once, $(\overline{P}(t) - \overline{P}_{\mathrm{baseline}})/\overline{P}_{\mathrm{baseline}} \times 100\%$. Because the constant grand-baseline divisor cancels in this ratio of means, the result is exactly the standard Pfurtscheller ERD/ERS, and deferring the ratio to the frontend keeps run selection correct.
+
+A subtle numerical issue surfaces when a baseline power approaches zero: dividing by an exactly zero baseline would cause a \texttt{NaN}, and dividing by a near-zero baseline inflates small power differences into enormous values. The earlier scheme divided every trial by its own per-trial baseline, floored at the smallest representable positive float \texttt{np.finfo(float).tiny}. A single trial with a near-zero baseline could then explode and dominate the average, distorting the aggregate. The per-class grand baseline avoids this: averaging the baseline window over all of a class's trials yields a stable, strictly positive divisor, so no individual trial can blow up the mean. This numerical stability is precisely what motivated the move from a per-trial baseline to the grand baseline.
+
+\paragraph{Downsampling and export.} At 250\,Hz sampling with a 4.5\,s epoch, each trial contains 1\,126 time points. The \texttt{mne.Epochs} window includes both endpoints, so the count is one more than the number of 4\,ms sample intervals. Exporting them at full resolution would produce JSON files of several megabytes per subject. The \texttt{downsample\_timecourse} helper reduces the temporal resolution to a configurable number of evenly spaced time bins (default 90, or roughly one sample every 50\,ms), which is sufficient for smooth playback in the browser and keeps the final \texttt{eeg\_data.json} file well under 150\,KB. The per-trial arrays keep their trailing time dimension, so that the frontend can re-aggregate trials by run without having to revisit the backend.
+
+\paragraph{Export structure.} The \texttt{build\_eeg\_json} function in \texttt{export.py} assembles the final JSON structure that the frontend consumes. The top-level keys are:
+\begin{itemize}
+    \item \texttt{dataset} --- metadata such as name, subject, sampling rate, channel list, and per-class trial counts (total and clean).
+    \item \texttt{trial\_timeline} --- the epoch interval and baseline window, used to label the scrubber axis.
+    \item \texttt{events} --- the full list of 288 session events with their absolute time stamps and class labels, used to draw the session overview bar.
+    \item \texttt{erd\_ers} --- a dictionary keyed by band name (\texttt{mu}, \texttt{beta}) whose values contain the per-trial baseline-normalised band power arrays for each of the four classes, together with the common time vector. These arrays are no longer finished ERD/ERS percentages. They hold power normalised to roughly 1.0 at baseline, from which the frontend forms the ratio of Equation~\ref{eq:erd-ers}.
+    \item \texttt{erd\_ers\_units} --- a string recording the units of the \texttt{erd\_ers} arrays, set to \texttt{norm\_power}, so the frontend knows to treat the values as normalised power rather than percentages.
+    \item \texttt{trial\_run\_ids} --- per-class arrays that map each retained trial to its compact run index, which is how the frontend knows which trials belong to which run for per-run aggregation.
+    \item \texttt{channel\_regions} --- the channel-to-Destrieux-region mapping produced in step~5 of the backend pipeline, which is how the frontend assigns each EEG channel to a region of the cortical mesh.
+\end{itemize}
+
+The per-trial \texttt{erd\_ers} arrays and the time vectors are rounded to four decimal places, enough precision for the frontend ratio, while a few summary values such as the session duration are rounded to two decimals. Rounding reduces the file size without visibly affecting the display.
+
+\subsection{Synthetic Data Fallback}
+\label{subsec:synthetic-data}
+
+Because the BCI Competition~IV dataset~2a cannot be redistributed, the repository does not ship the GDF files. To keep the frontend demonstrable without access to the real recordings, \texttt{export.py} provides a \texttt{generate\_synthetic\_data} helper that produces realistically shaped ERD/ERS data when no GDF file is found in the expected location. The synthetic generator models the known spatial properties of motor imagery: left-hand imagery produces contralateral ERD over right-hemisphere channels (\texttt{C4}, \texttt{FC4}, \texttt{CP4}), right-hand imagery produces contralateral ERD over left-hemisphere channels (\texttt{C3}, \texttt{FC3}, \texttt{CP3}), feet imagery is concentrated over the central midline (\texttt{Cz}, \texttt{FCz}, \texttt{CPz}), and tongue imagery is more diffuse. Lateralisation is inferred from the channel naming convention (odd numbers on the left hemisphere, even numbers on the right, \texttt{z}-suffixed channels on the midline). The temporal envelope of each synthetic trial uses a saturating exponential onset at roughly $t=0.3$\,s post-cue followed by an exponential decay, which matches the typical ERD time course observed in real data. To match the new export format, the generator converts this ERD curve to baseline-normalised power, with a baseline of roughly 1.0, before storing it, so that the frontend's baseline ratio recovers the intended ERD curve exactly as it does for real data. Sixty-eight synthetic trials per class are generated with per-trial Gaussian noise added on top so that the downstream per-run aggregation still has meaningful variance to work with.
+
+\section{Frontend Implementation}
+\label{sec:frontend-impl}
+
+The frontend is a single-page Next.js~16 application written in JavaScript with React~19. It is organised around one root component (\texttt{app/page.js}) and six child components (Figure~\ref{fig:frontend-tree}): \texttt{BrainViewer.jsx} for the 3D cortical view, \texttt{DatasetPanel.jsx} for the left-hand controls, \texttt{Timeline.jsx} for the bottom timeline wrapper, \texttt{\seqsplit{TimelineCurves.jsx}} and \texttt{TimelineHeatmap.jsx} for the two alternative bottom views, and \texttt{\seqsplit{InfoPopup.jsx}} for the small contextual help buttons that appear next to every section header. A legacy \texttt{ElectrodeSidebar.jsx} component exists in the repository but is no longer rendered, having been replaced by the in-viewer tooltip and by the dataset panel.
+
+\begin{figure}[htbp]
+\dirtree{%
+.1 \texttt{page.js} (owns all state).
+.2 \texttt{DatasetPanel}.
+.2 \texttt{BrainViewer}.
+.2 \texttt{Timeline}.
+.3 \texttt{TimelineCurves}.
+.3 \texttt{TimelineHeatmap}.
+}
+\caption{React component hierarchy of the frontend.}
+\label{fig:frontend-tree}
+\end{figure}
+
+\subsection{State Management and Root Component}
+\label{subsec:state-management}
+
+The root component in \texttt{app/page.js} is marked \texttt{'use client'} because the Three.js scene requires browser APIs (\texttt{WebGLRenderer}, \texttt{requestAnimationFrame}) that are not available during static site generation. All application state is held in the root component via fifteen \texttt{useState} hooks:
+
+\begin{itemize}
+    \item \texttt{eegData} --- the loaded \texttt{eeg\_data.json} object, fetched on mount.
+    \item \texttt{selectedClasses} --- a \texttt{Set} of active class identifiers (\texttt{\seqsplit{left\_hand}}, \texttt{\seqsplit{right\_hand}}, \texttt{feet}, \texttt{tongue}), all four enabled by default.
+    \item \texttt{selectedBand} --- either \texttt{mu} or \texttt{beta}, with \texttt{mu} as the default.
+    \item \texttt{currentTimeIndex} --- the integer index into the downsampled time array, which drives the heatmap and curve playheads.
+    \item \texttt{playing} --- a boolean toggle for automatic timeline advancement.
+    \item \texttt{activeRegion} --- the name of the region currently under the cursor on the 3D viewer, shown in the header bar.
+    \item \texttt{heatmapEnabled} --- toggles between a neutral grey surface and the ERD/ERS heatmap overlay.
+    \item \texttt{selectedRuns} --- a \texttt{Set} of active run indices (0--5, all six enabled by default), used for per-run trial aggregation.
+    \item \texttt{contrastMode} --- a boolean that enables two-class subtraction view.
+    \item \texttt{contrastOrder} --- a two-element array \texttt{[classA, classB]} defining the contrast pair, set automatically when exactly two classes are selected and reset otherwise.
+    \item \texttt{contrastPhenomenon} --- either \texttt{erd} or \texttt{ers}, with \texttt{erd} as the default, selecting which phenomenon the contrast colouring compares.
+    \item \texttt{erdThreshold} --- a number in the range $[0, 100]$ that hides ERD/ERS values below this percentage threshold.
+    \item \texttt{multiView} --- a boolean that switches the 3D viewer between a single interactive camera and the three-viewport split layout.
+    \item \texttt{channelMode} --- selects which channels feed both the curves view and the 3D heatmap: the motor-strip subset (\texttt{C3}, \texttt{Cz}, \texttt{C4}, the default), all channels averaged, all channels as individual lines, or a single named channel. Because the default is the motor strip, the cortical heatmap is driven by \texttt{C3}, \texttt{Cz}, and \texttt{C4} until the channel selector is changed.
+    \item \texttt{mirrorMidline} --- a boolean, on by default, that mirrors midline electrodes onto both hemispheres. Midline electrodes are identified geometrically as those whose MNI x coordinate lies within $10$~mm of the midline, which for this dataset selects \texttt{Fz}, \texttt{FCz}, \texttt{Cz}, \texttt{CPz}, \texttt{Pz}, and \texttt{POz}. Because their hemisphere is undetermined, their value is applied equally to the left and right mirror regions rather than picking an arbitrary side.
+\end{itemize}
+
+A key derived value is \texttt{activeData}, computed with a \texttt{useMemo} hook that depends on \texttt{eegData} and \texttt{selectedRuns}. The per-trial arrays it reads are normalised band power rather than finished ERD/ERS percentages, so the memo does two things. First it averages the trials from the runs that are currently enabled. Then it applies the single Pfurtscheller baseline ratio of Equation~\ref{eq:erd-ers} to that average, converting it to a percentage change against the per-channel baseline power. Computing the ratio after averaging makes it an exact ratio of means rather than a fragile mean of ratios, because the trial count cancels. Because the backend exports per-trial arrays rather than pre-averaged curves, the memo reconstructs a new ERD/ERS curve each time the run selection changes, without any backend round-trip. The number of trials per class per run (twelve in the BCI Competition~IV dataset~2a) times the number of enabled runs gives the number of trials entering each average. \texttt{activeData} is then passed as a prop to every child component, so toggling a run instantly updates the heatmap, the curves, and the channel-time grid.
+
+The callbacks that carry their own logic, such as the region-hover, class-toggle, play-toggle, and heatmap-toggle handlers, are wrapped with \texttt{useCallback}~\cite{react_hooks_2019} to prevent unnecessary re-renders when unrelated state changes. The plain \texttt{useState} setters are passed down directly, because React already guarantees their identity is stable across renders. The class-toggle callback always creates a fresh \texttt{Set} on each call, because React detects state changes by reference identity and in-place mutation would be silently ignored.
+
+\subsection{3D Cortical Viewer}
+\label{subsec:viewer-impl}
+
+\texttt{BrainViewer.jsx} implements the central 3D view (Figure~\ref{fig:viewer}). It uses \texttt{three.js} directly~\cite{cabello_threejs} rather than the React-Three-Fiber wrapper, both because the scene is very small (one mesh, two directional lights, one ambient light) and because the heatmap effect needs fine-grained control over the colour buffer of the mesh.
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=0.7\textwidth]{graphics/figure-4-viewer.png}
+    \caption{The 3D cortical viewer with the ERD/ERS heatmap overlay active.}
+    \label{fig:viewer}
+\end{figure}
+
+\paragraph{Scene setup.} On mount, the component creates a \texttt{WebGLRenderer}, a perspective camera, an orbit controller~\cite{threejs_orbit}, and an \texttt{EffectComposer} post-processing pipeline~\cite{threejs_composer}. The composer contains three passes: a standard \texttt{RenderPass}, the \texttt{SSAOPass} for ambient occlusion with parameters tuned to the scale of the cortical mesh (\texttt{kernelRadius: 12}, \texttt{kernelSize: 64}, \texttt{intensity: 1.2}), and an \texttt{OutputPass} for tone mapping. One subtlety that took some debugging: the SSAO depth pre-pass uses its own internal normal material, which by default only renders \texttt{FrontSide}. Because the cortical mesh is rendered with \texttt{DoubleSide}, the SSAO depth pass would cull back-faces and produce dark see-through artefacts at cortical folds. The fix is to set \texttt{ssaoPass.normalMaterial.side = THREE.DoubleSide}, which forces the depth pass to match the main material.
+
+\paragraph{Mesh loading.} The PLY mesh is loaded once with \texttt{PLYLoader}. Because the backend bakes per-vertex normals into the PLY file, the frontend only recomputes normals when they are missing. This distinction is important: Three.js's \texttt{computeVertexNormals} averages the normals of incident faces, which smooths over the fine sulcal detail. The backend normals, in contrast, are computed by Open3D's \texttt{compute\_vertex\_normals} after the face winding flip and respect the mesh topology exactly. Reusing the backend normals preserves the shape perception of the sulci in the final render.
+
+After loading, the bounding box of the mesh is computed and used to place the camera at $1.5 \times$ the largest dimension away from the mesh centre, which gives a reasonable default framing regardless of the exact size of the mesh. A reference to the mesh and a copy of its initial per-vertex colour buffer are stored in \texttt{useRef} handles for potential future use, although the current implementation renders a uniform neutral grey when the heatmap is toggled off.
+
+\paragraph{Heatmap effect.} The heatmap overlay is implemented as a separate \texttt{useEffect} that reacts to changes in \texttt{loading}, \texttt{heatmapEnabled}, \texttt{eegData}, \texttt{selectedClasses}, \texttt{selectedBand}, \texttt{currentTimeIndex}, \texttt{contrastMode}, \texttt{contrastOrder}, \texttt{\seqsplit{erdThreshold}}, \texttt{channelMode}, \texttt{heatmapMaxAbs}, \texttt{mirror}, \texttt{contrastPhenomenon}, and \texttt{\seqsplit{classColors}}. Here \texttt{mirror} is a derived value computed from the \texttt{mirrorMidline} toggle, and \texttt{heatmapMaxAbs} and \texttt{classColors} are likewise derived from the active selection. Keeping the heatmap effect separate from the main scene setup effect means that changes to any of these state variables do not force the entire scene to be torn down and rebuilt. Instead, only the vertex colour buffer is updated.
+
+The heatmap computation is delegated to a helper function \texttt{computeHeatmapColors} that proceeds in three stages. The first two stages are themselves delegated to a separate helper, \texttt{computeRegionAveragesAtTime}, which \texttt{computeHeatmapColors} calls before colouring the mesh. First, this helper iterates over all twenty-two channels but only retains those in the active \texttt{channelMode} subset (the motor strip by default), reading each retained channel's value at the current time index. In the ordinary heatmap this is the cross-class mean. In contrast mode it instead keeps the two selected classes separate, recording a per-region \texttt{\{a, b\}} pair of the two classes' values. Second, each channel is mapped to its Destrieux region via the \texttt{channel\_regions} dictionary from the JSON, and regions that contain more than one electrode receive the mean of their electrodes' values. When \texttt{mirrorMidline} is on, a midline electrode also contributes to its mirrored region on the opposite hemisphere. Third, for each vertex of the mesh, the vertex's region identifier is looked up in the pre-computed \texttt{vertex\_region\_ids} array (O(1) per vertex), the region's value is recovered, and a colour is computed. The ordinary heatmap maps the numeric value through the diverging blue-grey-red scale, while contrast mode paints the region in the winning class's own colour. Regions with no electrode mapping stay dark grey, and vertices whose value falls below the ERD threshold are rendered as neutral grey. The computed colour buffer is written back into the mesh's \texttt{color} buffer attribute, and \texttt{needsUpdate = true} triggers a GPU upload before the next render.
+
+\paragraph{Contrast colouring.} The colour maths for contrast mode is factored out into a small pure module, \texttt{app/lib/contrastColor.mjs}, written with no imports or side effects so that it can be unit-tested under Node without a test runner, and a sibling \texttt{contrastColor.test.mjs} exercises its exported functions. \texttt{BrainViewer.jsx} imports it. For a chosen phenomenon, ERD or ERS, the module reads each of the two classes' directional magnitude: ERD magnitude comes from the negative part of a value and ERS magnitude from the positive part. The class with the stronger magnitude wins the region, and the region is tinted from neutral grey towards that winning class's own colour in proportion to the inter-class difference. A region with no inter-class contrast, or a difference below the threshold, stays neutral grey. A phenomenon toggle in the dataset panel switches between ERD and ERS, and a class-swatch legend next to the viewer shows each class's colour so the winning colours can be read off. The Mirror toggle in the header drives the midline mirroring described above.
+
+The entire heatmap effect runs on the JavaScript main thread in a few milliseconds for a mesh of a few hundred thousand vertices, which is fast enough that scrubbing the timeline and toggling classes feel effectively instant.
+
+\paragraph{Hover tooltip.} Hover detection uses standard Three.js raycasting. On every \texttt{\seqsplit{mousemove}}, the mouse coordinates are normalised to the device coordinate system, a ray is cast from the camera through the cursor into the scene, and if it intersects the brain mesh the index of the first vertex of the hit face is used to look up the Destrieux region identifier in the metadata JSON's \texttt{vertex\_region\_ids} array. The region name is then displayed in a floating tooltip that follows the cursor. When the heatmap is active, the tooltip also shows the current ERD/ERS percentage for that region by reading from a \texttt{heatmapValuesRef} that is updated alongside the colour buffer in the heatmap effect.
+
+\paragraph{Multi-view split layout.} When \texttt{multiView} is enabled, the render loop bypasses the composer and renders three plain viewports side by side using three fixed cameras: one on the $-Z$ axis looking towards the left hemisphere, one on the $+Y$ axis looking straight down, and one on the $+Z$ axis looking towards the right hemisphere. The two side panes keep the x-axis mirror used for the neurological display convention, but the top-down pane is no longer mirrored, so its left and right match the single free-orbit view and the hover label. Each viewport calls \texttt{renderer.setViewport} and \texttt{renderer.setScissor} to clip its portion of the canvas, and SSAO is intentionally disabled in this mode because applying it independently in each viewport would triple the render cost. OrbitControls have no effect in multi-view mode either, because each viewport renders through its own fixed camera rather than the interactive one.
+
+\subsection{Timeline and Two-Dimensional Views}
+\label{subsec:timeline-impl}
+
+\texttt{Timeline.jsx} acts as the master timeline controller. It owns several additional state variables. \texttt{viewMode} (either \texttt{'curves'} or \texttt{'heatmap'}) toggles between the two alternative child views (Figure~\ref{fig:timeline}). \texttt{stacked} switches between stacked lanes and overlay plots in the curves view. \texttt{speedIdx} indexes into a fixed speed-option table (0.5$\times$, 1$\times$, 2$\times$, 4$\times$) for playback, and \texttt{zoomLevel} indexes into a fixed zoom-level table (1$\times$, 2$\times$, 4$\times$, 8$\times$). The timeline then passes \texttt{visibleRange}, a two-element window into the time axis computed from \texttt{zoomLevel} and \texttt{currentTimeIndex}, down to its child views so that both views render only the zoomed-in window.
+
+Playback is implemented with \texttt{setInterval} at the duration corresponding to the selected speed. The na\"ive implementation of the interval callback ran into a stale-closure bug: the callback captured \texttt{currentTimeIndex} from the React render in which the interval was created and therefore always saw the same initial value. The fix is to read the current index from a \texttt{useRef} that is updated on every render. The interval callback then reads \texttt{indexRef.current} and writes the next index via \texttt{setCurrentTimeIndex}. This pattern is a recurring source of bugs in React interval code and is documented in the official hooks documentation~\cite{react_hooks_2019}.
+
+\paragraph{Per-channel curves.} \texttt{TimelineCurves.jsx} renders ERD/ERS time courses on a \texttt{<canvas>} element rather than on SVG or DOM nodes, because SVG creates one node per line segment and would be too slow for the twenty-two-channel individual view. For each selected class and each visible channel, the component plots a line from the leftmost visible time bin to the rightmost, with dots marking the intersection of each line with the playhead. When \texttt{channelMode} is \texttt{'all\_individual'}, all twenty-two channels are drawn for every selected class, and the canvas hit-test logic identifies the nearest electrode under the cursor for a per-channel tooltip. The \texttt{niceStep} helper computes clean axis tick intervals so that the x-axis labels stay readable at every zoom level.
+
+\paragraph{Channel-time heatmap grid.} \texttt{TimelineHeatmap.jsx} renders the alternative channel-by-time heatmap view. Channels are rearranged into a fixed front-to-back order (\texttt{Fz}, \texttt{FC3}, \texttt{FC1}, \texttt{FCz}, \texttt{FC2}, \texttt{FC4}, \texttt{C5}, \texttt{C3}, \texttt{C1}, \texttt{Cz}, \texttt{C2}, \texttt{C4}, \texttt{C6}, \texttt{CP3}, \texttt{CP1}, \texttt{CPz}, \texttt{CP2}, \texttt{CP4}, \texttt{P1}, \texttt{Pz}, \texttt{P2}, \texttt{POz}), and three visual group separators at row indices 6, 13, and 18 divide the twenty-two channels into frontal, central, centroparietal, and parietal bands. Each cell is coloured by an \texttt{erdToColor} helper that mirrors the diverging scale of the 3D viewer, so the two heatmaps share a single visual colour scheme. A vertical dashed line marks $t=0$ (cue onset) and a solid vertical line marks the current playhead position. A vertical gradient bar on the right-hand side labels the colour scale with percentage values.
+
+% \begin{figure}[htbp]
+%     \centering
+%     \includegraphics[width=\linewidth]{graphics/figure-4-timeline.png}
+%     \caption{The two timeline views: per-channel curves (top) and the channel-time heatmap (bottom).}
+%    \label{fig:timeline}
+%\end{figure}
+
+\begin{sidewaysfigure}
+    \centering
+    \includegraphics[width=\linewidth]{graphics/figure-4-timeline.png}
+    \caption{The two timeline views: per-channel curves (top) and the channel-time heatmap (bottom).}
+    \label{fig:timeline}
+\end{sidewaysfigure}
+
+Both \texttt{TimelineCurves} and \texttt{TimelineHeatmap} support click-to-jump: clicking anywhere on their canvas moves the global playhead to the corresponding time index. This is the primary mechanism by which users navigate the epoch at fine time resolution when the scrubber alone is too coarse.
+
+\subsection{Dataset Panel and Contextual Help}
+\label{subsec:panel-impl}
+
+\texttt{DatasetPanel.jsx} renders the left-hand panel (Figure~\ref{fig:dataset-panel}) with the dataset metadata, class selectors, band selector, and analysis tools. The panel is divided into eight sections, each with its own \texttt{InfoPopup} button that opens a short explanatory popover on click. From top to bottom, the sections are:
+
+\begin{enumerate}
+    \item \textbf{Dataset details.} A compact grid showing the dataset name, subject identifier, channel count, and sampling rate.
+    \item \textbf{Run selector.} Six toggle buttons, one per run of the session. The buttons highlight in the accent colour when a run is enabled, and toggling a button updates the \texttt{selectedRuns} set, which triggers the \texttt{activeData} re-aggregation in the root component.
+    \item \textbf{Motor imagery classes.} Four toggle buttons for the four classes, each with a coloured indicator dot, the class label, and a trial count of the form \texttt{clean/total}.
+    \item \textbf{Frequency band.} Two toggle buttons for the Mu and Beta bands, of which exactly one is active at any time.
+    \item \textbf{ERD threshold.} A slider in the range $[0, 100]$\,\% with a numeric input field that hides regions whose absolute ERD/ERS value falls below the selected percentage.
+    \item \textbf{Contrast mode.} A toggle that is only active when exactly two classes are selected. When enabled, the two class labels are shown joined by a ``vs'' separator, and an ERD/ERS toggle selects which phenomenon the contrast compares.
+    \item \textbf{3D multi-view.} A toggle that switches the central viewer to the three-viewport split layout.
+    \item \textbf{Heatmap toggle.} A single on/off button that switches between a neutral grey surface and the dynamic ERD/ERS heatmap overlay.
+\end{enumerate}
+
+\begin{figure}[htbp]
+    \centering
+    \includegraphics[width=\textwidth]{graphics/figure-4-panel.png}
+    \caption{The dataset panel with its eight control sections.}
+    \label{fig:dataset-panel}
+\end{figure}
+
+A separate \texttt{InfoPopup} component implements the small circular question-mark icons that open short explanatory pop-overs. Each popup is absolutely positioned next to its parent header and is dismissed by clicking anywhere outside of it, which is implemented with a \texttt{mousedown} listener added in a \texttt{useEffect} and cleaned up when the popup is closed.
+
+Finally, a help modal in the root header explains the theory behind motor imagery, contralateral motor control, and the interpretation of ERD versus ERS. The modal uses the native \texttt{<dialog>} element with a backdrop blur, and is deliberately styled as a teaching aid rather than a reference manual: it is the first thing a new user is expected to read.
+
+\subsection{Styling and Layout}
+\label{subsec:styling-impl}
+
+All styling lives in a single \texttt{globals.css} file and uses vanilla CSS without any UI framework. The dark theme follows a three-tier palette: the outermost background is near-black (\texttt{\#0a0a0a}), panel borders are \texttt{\#1a1a1a} and \texttt{\#2a2a2a}, and the single accent colour is a mint green (\texttt{\#6ee7b7}) that appears on active buttons, the slider thumb, the playhead, and hover borders. The layout is a full-height flexbox column: a fixed header at the top, a flex-row content area in the middle (dataset panel at a fixed 320\,px width, narrowing to 260\,px below a 1280\,px viewport, 3D viewer taking the remaining space), and a fixed-height timeline at the bottom. A loading spinner overlay is shown while the PLY mesh is still being fetched and parsed. All interactive elements use a 0.15\,s transition on background, border, and text colour for a consistent hover feel.
+
+\section{Libraries and Tools}
+\label{sec:impl-tools}
+
+Table~\ref{tab:tools} summarises the external libraries and tools used throughout the project. The backend depends on scientific Python libraries (\texttt{numpy}, \texttt{scipy}, \texttt{MNE-Python}, \texttt{nibabel}, \texttt{nilearn}, \texttt{antspyx}, \texttt{scikit-image}, \texttt{open3d}), and the frontend depends on the web platform (\texttt{Next.js}, \texttt{React}, \texttt{three.js}). All of these are open-source and can be installed either with \texttt{pip}/\texttt{conda} or with \texttt{npm}.
+
+\begin{table}[htbp]
+    \centering
+    \caption{External libraries and tools used by the framework.}
+    \label{tab:tools}
+    \begin{tabular}{lll}
+        \toprule
+        \textbf{Library / Tool} & \textbf{Version} & \textbf{Purpose} \\
+        \midrule
+        Python              & 3.10   & Backend implementation language \\
+        MNE-Python          & 1.11   & GDF loading, preprocessing, epoching \\
+        nibabel             & 5.4    & NIfTI file loading \\
+        nilearn             & 0.13   & Destrieux atlas fetching and resampling \\
+        ANTsPy              & 0.6.3  & Subject--MNI atlas registration \\
+        scikit-image        & 0.25   & Marching Cubes isosurface extraction \\
+        Open3D              & 0.19   & Mesh decimation, normals, PLY export \\
+        NumPy               & 2.2    & Numerical array computation \\
+        SciPy               & 1.15   & Hilbert transform, distance transform \\
+        PyTorch             & 2.11   & Device resolution (CUDA/MPS/CPU selection) \\
+        python-dotenv       & 1.2    & Configuration via \texttt{.env} \\
+        Node.js             & 20.12  & Frontend build system \\
+        Next.js             & 16.1.6 & Frontend framework (App Router) \\
+        React               & 19.2.3 & Component model and state management \\
+        three.js            & 0.183.1 & WebGL rendering, PLY loading, SSAO \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+With the framework fully described, Chapter~5 now presents the results obtained by using it on the BCI Competition~IV dataset~2a and discusses the visualisation quality, rendering performance, and limitations of the current implementation.
