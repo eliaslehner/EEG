@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from 'react';
 import TimelineCurves from './TimelineCurves';
 import TimelineHeatmap from './TimelineHeatmap';
 import InfoPopup from './InfoPopup';
+import { formatBaselineWindow } from '../lib/eeg';
 
 const ZOOM_LEVELS = [1, 2, 4, 8];
 
@@ -59,6 +60,7 @@ export default function Timeline({
     const currentTime = times[currentTimeIndex] ?? 0;
     const tmin = times[0] ?? -0.5;
     const tmax = times[nTimes - 1] ?? 4.0;
+    const baselineLabel = formatBaselineWindow(eegData);
 
     const handleStep = useCallback(
         (dir) => {
@@ -237,7 +239,9 @@ export default function Timeline({
 
                 <div className="tl-time-display">
                     <span className="tl-time">{currentTime.toFixed(2)}s</span>
-                    <InfoPopup text="Curves: ERD/ERS time courses per motor imagery class. Heatmap: channel x time activation matrix. Scroll to zoom. Click canvas to jump to a time point." />
+                    <InfoPopup
+                        text={`Curves: Pfurtscheller ERD/ERS ((mean power − baseline) / baseline × 100) relative to the pre-cue baseline ${baselineLabel}. Heatmap: channel × time activation matrix. Scroll to zoom. Click canvas to jump to a time point.`}
+                    />
                 </div>
             </div>
 

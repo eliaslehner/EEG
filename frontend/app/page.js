@@ -4,6 +4,7 @@ import { useState, useCallback, useEffect, useMemo, useRef } from 'react';
 import BrainViewer from './components/BrainViewer';
 import DatasetPanel from './components/DatasetPanel';
 import Timeline from './components/Timeline';
+import { formatBaselineWindow, getBaselineWindow } from './lib/eeg';
 
 export default function Home() {
     const [eegData, setEegData] = useState(null);
@@ -98,7 +99,7 @@ export default function Home() {
         // grand baseline (~1.0). We average the selected runs' trials and then
         // apply ONE baseline ratio (Pfurtscheller's ERD/ERS), so run selection
         // stays an exact ratio-of-means rather than a fragile mean-of-ratios.
-        const baselineWindow = eegData.trial_timeline?.baseline ?? [-0.5, 0.0];
+        const baselineWindow = getBaselineWindow(eegData);
 
         for (const band of ['mu', 'beta']) {
             if (!eegData.erd_ers[band]) continue;
@@ -274,7 +275,8 @@ export default function Home() {
                             <p>
                                 When you imagine a movement (like moving your left hand), the motor cortex responsible for that movement becomes
                                 active. Counter-intuitively, this causes a <em>decrease</em> in the amplitude of brainwaves in the Mu (8–13 Hz)
-                                and Beta (13–30 Hz) bands. This drop in power is called ERD.
+                                and Beta (13–30 Hz) bands. This drop in power is called ERD. Values are computed as the Pfurtscheller ratio of
+                                means, (mean power − baseline) / baseline × 100, relative to the pre-cue baseline window {formatBaselineWindow(eegData)}.
                             </p>
                         </div>
                         <div className="help-card">

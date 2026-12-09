@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useRef, useCallback, useMemo, useState } from 'react';
-import { MOTOR_CHANNELS } from '../lib/eeg';
+import { MOTOR_CHANNELS, getBaselineWindow } from '../lib/eeg';
 
 function niceStep(range, maxTicks) {
     if (range <= 0) return 1;
@@ -24,6 +24,7 @@ export default function TimelineCurves({
 
     const bandData = eegData?.erd_ers?.[selectedBand];
     const times = bandData?.times || [];
+    const [blStart, blEnd] = getBaselineWindow(eegData);
     const channels = eegData?.dataset?.channels || [];
     const classes = eegData?.dataset?.classes || [];
     const activeClasses = useMemo(
@@ -136,6 +137,8 @@ export default function TimelineCurves({
         const plotW = w - pad.left - pad.right;
         const plotH = h - pad.top - pad.bottom;
         const xFor = (t) => pad.left + ((t - tmin) / tRange) * plotW;
+        const shadeStart = Math.max(tmin, blStart);
+        const shadeEnd = Math.min(tmax, blEnd);
 
         if (stacked) {
             const hasDiff = !!diffCurve;
@@ -168,9 +171,14 @@ export default function TimelineCurves({
                 }
 
                 // Baseline shade
-                if (tmin < 0) {
+                if (shadeEnd > shadeStart) {
                     ctx.fillStyle = 'rgba(255,255,255,0.02)';
-                    ctx.fillRect(xFor(tmin), top, xFor(0) - xFor(tmin), laneH);
+                    ctx.fillRect(
+                        xFor(shadeStart),
+                        top,
+                        xFor(shadeEnd) - xFor(shadeStart),
+                        laneH,
+                    );
                 }
 
                 // Cue line
@@ -315,6 +323,16 @@ export default function TimelineCurves({
                 ctx.fillStyle = '#0a0f0d';
                 ctx.fillRect(pad.left, top, plotW, laneH);
 
+                if (shadeEnd > shadeStart) {
+                    ctx.fillStyle = 'rgba(255,255,255,0.02)';
+                    ctx.fillRect(
+                        xFor(shadeStart),
+                        top,
+                        xFor(shadeEnd) - xFor(shadeStart),
+                        laneH,
+                    );
+                }
+
                 if (yRange.min < 0 && yRange.max > 0) {
                     ctx.strokeStyle = '#222';
                     ctx.lineWidth = 1;
@@ -423,9 +441,14 @@ export default function TimelineCurves({
             }
 
             // Baseline shade
-            if (tmin < 0) {
+            if (shadeEnd > shadeStart) {
                 ctx.fillStyle = 'rgba(255,255,255,0.03)';
-                ctx.fillRect(xFor(tmin), pad.top, xFor(0) - xFor(tmin), plotH);
+                ctx.fillRect(
+                    xFor(shadeStart),
+                    pad.top,
+                    xFor(shadeEnd) - xFor(shadeStart),
+                    plotH,
+                );
             }
 
             // Cue line
@@ -592,7 +615,7 @@ export default function TimelineCurves({
         }
         ctx.fillStyle = '#555';
         ctx.fillText('cue', xFor(0), h - 4);
-    }, [times, curves, activeClasses, yRange, currentTimeIndex, stacked, mousePos, visibleRange, diffCurve]);
+    }, [times, curves, activeClasses, yRange, currentTimeIndex, stacked, mousePos, visibleRange, diffCurve, blStart, blEnd]);
 
     useEffect(() => {
         const el = containerRef.current;

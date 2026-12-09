@@ -1,6 +1,7 @@
 'use client';
 
 import InfoPopup from './InfoPopup';
+import { formatBaselineWindow } from '../lib/eeg';
 
 export default function DatasetPanel({
     eegData,
@@ -52,6 +53,8 @@ export default function DatasetPanel({
                     <span className="detail-value">{dataset.n_channels}</span>
                     <span className="detail-label">Sample Rate</span>
                     <span className="detail-value">{dataset.sfreq} Hz</span>
+                    <span className="detail-label">Baseline</span>
+                    <span className="detail-value">{formatBaselineWindow(eegData)}</span>
                 </div>
             </div>
 
